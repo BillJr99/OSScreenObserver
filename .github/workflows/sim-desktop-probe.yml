@@ -25,6 +25,13 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE/scripts/sim/probe-windows.ps1"
+      - name: Check pywinauto raw UIA on this runner
+        shell: powershell
+        run: |
+          python -m pip install -r "$env:GITHUB_WORKSPACE/requirements.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/scripts/sim/uia_check.py" 2>&1 | Tee-Object -FilePath uia-check.txt
+          exit 0
       - name: Upload Windows probe evidence
         uses: actions/upload-artifact@v4
         with:
@@ -34,6 +41,7 @@ jobs:
             screenshot.png
             notepad-tree.txt
             calc-tree.txt
+            uia-check.txt
           if-no-files-found: warn
 
   macos:
