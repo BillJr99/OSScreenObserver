@@ -9,6 +9,8 @@ import logging
 import traceback
 from typing import Any, Dict, List, Optional
 
+from errors import Code
+from observer.adapters.linux import _action_error, _click_at
 from observer.models import (
     Bounds, UIElement, WindowInfo, find_element_by_path, prune_tree_depth,
 )
@@ -610,27 +612,45 @@ class WindowsAdapter:
                 traceback.print_exc()
                 return None
 
+    # The actions this adapter can perform.  get_capabilities publishes it so a
+    # caller can see what a click here is worth before making it.
+    ACTIONS = {
+        "type": True, "key": True, "click": True, "focus": True,
+        "click_at": True, "scroll": True, "invoke": True,
+    }
+
+    def get_capabilities(self) -> Dict[str, Any]:
+        return {"actions": dict(self.ACTIONS)}
+
     def perform_action(self, action: str, element_id: Optional[str] = None,
                        value: Any = None, hwnd=None) -> Dict:
         try:
             import pyautogui
 
-            if action == "type" and value:
+            if action == "type":
+                if not value:
+                    return _action_error(Code.BAD_REQUEST, "value is required")
                 pyautogui.write(str(value), interval=0.02)
                 return {"success": True, "action": "type", "text": value}
 
-            elif action == "key" and value:
+            elif action == "key":
+                if not value:
+                    return _action_error(Code.BAD_REQUEST, "value is required")
                 keys = str(value).lower().split("+")
                 pyautogui.hotkey(*keys)
                 return {"success": True, "action": "key", "keys": value}
 
             elif action == "click_at" and isinstance(value, dict):
-                pyautogui.click(value["x"], value["y"])
-                return {"success": True, "action": "click_at", **value}
+                return _click_at(pyautogui, value)
 
             elif action == "scroll" and isinstance(value, dict):
-                pyautogui.scroll(value.get("clicks", 3), x=value.get("x"), y=value.get("y"))
-                return {"success": True, "action": "scroll"}
+                clicks = int(value.get("clicks", 3))
+                pyautogui.scroll(clicks, x=value.get("x"), y=value.get("y"))
+                return {"success": True, "action": "scroll", "clicks": clicks}
+
+            elif not self.ACTIONS.get(action, False):
+                return _action_error(Code.PLATFORM_UNSUPPORTED,
+                                     f"action not supported here: {action}")
 
             else:
                 return {"success": False, "error": f"Unsupported action: {action}"}

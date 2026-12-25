@@ -95,6 +95,25 @@ def test_structure_invalid_window_index(client):
     assert r.get_json()["ok"] is True
 
 
+def test_window_index_out_of_range_is_404_with_the_count(client):
+    # The routes that resolve a window themselves tell a missing window from a
+    # missing argument: an index that is not there is 404 and says how many
+    # windows there are.
+    r = client.get("/api/bring_to_foreground?window_index=9999")
+    assert r.status_code == 404
+    body = r.get_json()
+    assert body["ok"] is False
+    assert "no window with index 9999" in body["error"]
+    assert "(3 windows)" in body["error"]
+
+
+def test_no_window_argument_is_400(client):
+    r = client.get("/api/bring_to_foreground")
+    assert r.status_code == 400
+    assert r.get_json()["error"] == "window_uid or window_index is required"
+
+
+
 # ── /api/description ──────────────────────────────────────────────────────────────────────────────
 
 

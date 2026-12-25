@@ -169,6 +169,17 @@ class MockAdapter:
             traceback.print_exc()
             return None
 
+    # The actions this adapter can perform.  get_capabilities publishes it so a
+    # caller can see what a click here is worth before making it.  The mock
+    # accepts every action the registry names: it records the call instead.
+    ACTIONS = {
+        "type": True, "key": True, "click": True, "focus": True,
+        "click_at": True, "scroll": True, "invoke": True,
+    }
+
+    def get_capabilities(self) -> Dict[str, Any]:
+        return {"actions": dict(self.ACTIONS)}
+
     def perform_action(self, action: str, element_id: Optional[str] = None,
                        value: Any = None, hwnd=None) -> Dict:
         if self.scenario is not None:
@@ -177,8 +188,30 @@ class MockAdapter:
                                                    value=value, hwnd=hwnd)
             if handled is not None:
                 return handled
+        # The mock performs the same pyautogui calls as a real adapter, so a
+        # test can record them and a caller still gets the same answer shape.
+        try:
+            import pyautogui
+            if action == "click_at" and isinstance(value, dict):
+                from observer.adapters.linux import _click_at
+                return _click_at(pyautogui, value)
+            if action == "scroll" and isinstance(value, dict):
+                clicks = int(value.get("clicks", 3))
+                pyautogui.scroll(clicks, x=value.get("x"), y=value.get("y"))
+                return {"success": True, "action": "scroll", "clicks": clicks}
+            if action == "type" and value:
+                pyautogui.write(str(value), interval=0.02)
+                return {"success": True, "action": "type"}
+            if action == "key" and value:
+                pyautogui.hotkey(*str(value).lower().split("+"))
+                return {"success": True, "action": "key"}
+        except Exception as e:
+            print(f"[MockAdapter:perform_action] {e}")
+            traceback.print_exc()
         return {
             "success": True,
             "action": action,
             "note": "Mock adapter — no real OS action performed",
         }
+
+

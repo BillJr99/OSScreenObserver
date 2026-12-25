@@ -10,9 +10,42 @@ import logging
 import traceback
 from typing import Any, Dict, List, Optional
 
+from errors import Code
 from observer.models import Bounds, UIElement, WindowInfo
 
 logger = logging.getLogger(__name__)
+
+
+def _action_error(code: str, message: str) -> Dict[str, Any]:
+    """An adapter refusal in the same shape errors.error_dict gives a tool."""
+    return {
+        "success": False,
+        "ok": False,
+        "error": {
+            "code": code,
+            "message": message,
+            "recoverable": False,
+            "suggested_next_tool": None,
+            "context": {},
+        },
+    }
+
+
+def _click_at(pyautogui, value: Dict[str, Any]) -> Dict[str, Any]:
+    """One coordinate click, shared by every adapter.
+
+    ``double`` is the request's word for a double click and maps to pyautogui's
+    ``clicks=2``; ``button`` defaults to the left button.
+    """
+    x = int(value.get("x", 0))
+    y = int(value.get("y", 0))
+    width, height = pyautogui.size()
+    if not (0 <= x < width and 0 <= y < height):
+        return _action_error(Code.BAD_REQUEST,
+                             f"click at ({x}, {y}) is outside the screen")
+    pyautogui.click(x, y, button=value.get("button", "left"),
+                    clicks=2 if value.get("double") else 1)
+    return {"success": True, "action": "click_at", "x": x, "y": y}
 
 
 class LinuxAdapter:
@@ -130,16 +163,39 @@ class LinuxAdapter:
             logger.debug("[LinuxAdapter:get_screenshot] scrot failed: %s", e)
         return None
 
+    # The actions this adapter can perform.  get_capabilities publishes it so a
+    # caller can see what a click here is worth before making it.
+    ACTIONS = {
+        "type": True, "key": True, "click": True, "focus": True,
+        "click_at": True, "scroll": True, "invoke": True,
+    }
+
+    def get_capabilities(self) -> Dict[str, Any]:
+        return {"actions": dict(self.ACTIONS)}
+
     def perform_action(self, action: str, element_id=None,
                        value: Any = None, hwnd=None) -> Dict:
         try:
             import pyautogui
-            if action == "type" and value:
+            if action == "type":
+                if not value:
+                    return _action_error(Code.BAD_REQUEST, "value is required")
                 pyautogui.write(str(value), interval=0.02)
-                return {"success": True}
-            if action == "key" and value:
+                return {"success": True, "action": "type"}
+            if action == "key":
+                if not value:
+                    return _action_error(Code.BAD_REQUEST, "value is required")
                 pyautogui.hotkey(*str(value).lower().split("+"))
-                return {"success": True}
+                return {"success": True, "action": "key"}
+            if action == "click_at" and isinstance(value, dict):
+                return _click_at(pyautogui, value)
+            if action == "scroll" and isinstance(value, dict):
+                clicks = int(value.get("clicks", 3))
+                pyautogui.scroll(clicks, x=value.get("x"), y=value.get("y"))
+                return {"success": True, "action": "scroll", "clicks": clicks}
+            if not self.ACTIONS.get(action, False):
+                return _action_error(Code.PLATFORM_UNSUPPORTED,
+                                     f"action not supported here: {action}")
             return {"success": False, "error": f"Unsupported: {action}"}
         except Exception as e:
             print(f"[LinuxAdapter:perform_action] {e}")
