@@ -4,9 +4,11 @@
 # desktop where UI Automation and SendInput work? Prints one STEP line per
 # check and writes screenshot.png, notepad-tree.txt, calc-tree.txt and
 # probe-windows.txt. Every check is try/catch so a failure is evidence, not a
-# crashed run. No product code is touched.
+# crashed run. The script always reaches "exit 0": the STEP lines are the
+# verdict, and reaching the end means the harness itself ran. No product code
+# is touched.
 
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
 $Out = "probe-windows.txt"
 
 function Log([string]$m) {
@@ -14,8 +16,8 @@ function Log([string]$m) {
     Add-Content -Path $Out -Value $m
 }
 
-function Wait-Handle($proc) {
-    for ($i = 0; $i -lt 40; $i++) {
+function Wait-Handle($proc, [int]$tries = 40) {
+    for ($i = 0; $i -lt $tries; $i++) {
         $proc.Refresh()
         if ($proc.MainWindowHandle -ne 0) { return $true }
         Start-Sleep -Milliseconds 250
@@ -75,36 +77,7 @@ try {
     Log "STEP uia: FAIL $($_.Exception.Message)"
 }
 
-# --- Notepad ---
-$np = $null
-try {
-    $np = Start-Process notepad -PassThru
-    [void](Wait-Handle $np)
-    $np.Refresh()
-    Log "STEP notepad_start: OK pid=$($np.Id) hwnd=$($np.MainWindowHandle) title=$($np.MainWindowTitle)"
-} catch {
-    Log "STEP notepad_start: FAIL $($_.Exception.Message)"
-}
-
-try {
-    if ($np -and $np.MainWindowHandle -ne 0) {
-        $el = [System.Windows.Automation.AutomationElement]::FromHandle($np.MainWindowHandle)
-        $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $lines = @()
-        foreach ($e in $all) {
-            $c = $e.Current
-            $lines += "$($c.ControlType.ProgrammaticName)|$($c.Name)|$($c.AutomationId)"
-        }
-        Set-Content -Path notepad-tree.txt -Value $lines
-        Log "STEP notepad_tree: OK elements=$($all.Count) file=notepad-tree.txt"
-    } else {
-        Log "STEP notepad_tree: SKIP no window"
-    }
-} catch {
-    Log "STEP notepad_tree: FAIL $($_.Exception.Message)"
-}
-
-# --- SendInput ---
+# --- SendInput library ---
 try {
     if (-not ("Native" -as [type])) {
         Add-Type -TypeDefinition @'
@@ -112,6 +85,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class Native {
   [DllImport("user32.dll", SetLastError=true)] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", SetLastError=true)] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion u; }
@@ -145,11 +119,53 @@ public static class Native {
     Log "STEP sendinput_lib: FAIL $($_.Exception.Message)"
 }
 
+# --- Notepad ---
+$np = $null
+try {
+    $np = Start-Process notepad -PassThru
+    [void](Wait-Handle $np)
+    $np.Refresh()
+    Log "STEP notepad_start: OK pid=$($np.Id) hwnd=$($np.MainWindowHandle) title=$($np.MainWindowTitle)"
+} catch {
+    Log "STEP notepad_start: FAIL $($_.Exception.Message)"
+}
+
+$editEl = $null
+try {
+    if ($np -and $np.MainWindowHandle -ne 0) {
+        $el = [System.Windows.Automation.AutomationElement]::FromHandle($np.MainWindowHandle)
+        $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $lines = @()
+        foreach ($e in $all) {
+            $c = $e.Current
+            $lines += "$($c.ControlType.ProgrammaticName)|$($c.Name)|$($c.AutomationId)"
+        }
+        Set-Content -Path notepad-tree.txt -Value $lines
+        Log "STEP notepad_tree: OK elements=$($all.Count) file=notepad-tree.txt"
+        foreach ($e in $all) {
+            $ct = $e.Current.ControlType.ProgrammaticName
+            if ($ct -eq "ControlType.Edit" -or $ct -eq "ControlType.Document") { $editEl = $e; break }
+        }
+        if ($editEl -ne $null) {
+            Log "STEP notepad_edit: OK type=$($editEl.Current.ControlType.ProgrammaticName) id=$($editEl.Current.AutomationId)"
+            try { $editEl.SetFocus(); Log "STEP notepad_setfocus: OK" } catch { Log "STEP notepad_setfocus: FAIL $($_.Exception.Message)" }
+        } else {
+            Log "STEP notepad_edit: FAIL no edit or document element"
+        }
+    } else {
+        Log "STEP notepad_tree: SKIP no window"
+    }
+} catch {
+    Log "STEP notepad_tree: FAIL $($_.Exception.Message)"
+}
+
 try {
     if ($np -and $np.MainWindowHandle -ne 0) {
         [Native]::ShowWindow($np.MainWindowHandle, 9) | Out-Null
-        [Native]::SetForegroundWindow($np.MainWindowHandle) | Out-Null
+        $sf = [Native]::SetForegroundWindow($np.MainWindowHandle)
         Start-Sleep -Milliseconds 800
+        $fg = [Native]::GetForegroundWindow()
+        Log "STEP foreground: OK set=$sf hwnd=$fg target=$($np.MainWindowHandle)"
         [Native]::SendUnicode("Hello OSO")
         Start-Sleep -Milliseconds 800
         Log "STEP sendinput: OK sent=Hello OSO"
@@ -161,18 +177,13 @@ try {
 }
 
 try {
-    if ($np -and $np.MainWindowHandle -ne 0) {
-        $el = [System.Windows.Automation.AutomationElement]::FromHandle($np.MainWindowHandle)
-        $edit = $el.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
-            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)))
+    if ($editEl -ne $null) {
         $text = $null
-        if ($edit -ne $null) {
-            try { $vp = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $text = $vp.Current.Value } catch { }
-            if (-not $text) { try { $tp = $edit.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern); $text = $tp.DocumentRange.GetText(-1) } catch { } }
-        }
+        try { $vp = $editEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $text = $vp.Current.Value } catch { }
+        if (-not $text) { try { $tp = $editEl.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern); $text = $tp.DocumentRange.GetText(-1) } catch { } }
         Log "STEP notepad_readback: OK text=$text"
     } else {
-        Log "STEP notepad_readback: SKIP no window"
+        Log "STEP notepad_readback: SKIP no edit element"
     }
 } catch {
     Log "STEP notepad_readback: FAIL $($_.Exception.Message)"
@@ -181,10 +192,11 @@ try {
 # --- Calculator ---
 $calc = $null
 try {
-    $calc = Start-Process calc.exe -PassThru
-    [void](Wait-Handle $calc 15)
-    $calc.Refresh()
-    Log "STEP calc_start: OK pid=$($calc.Id) hwnd=$($calc.MainWindowHandle) title=$($calc.MainWindowTitle)"
+    Start-Process calc.exe | Out-Null
+    Start-Sleep -Seconds 3
+    $calc = Get-Process | Where-Object { $_.MainWindowTitle -like "*Calculator*" } | Select-Object -First 1
+    if ($calc) { $calc.Refresh() }
+    Log "STEP calc_start: OK pid=$(if ($calc) { $calc.Id } else { 'none' }) hwnd=$(if ($calc) { $calc.MainWindowHandle } else { 0 }) title=$(if ($calc) { $calc.MainWindowTitle } else { '' })"
 } catch {
     Log "STEP calc_start: FAIL $($_.Exception.Message)"
 }
@@ -227,5 +239,10 @@ try {
     Log "STEP calc_tree: FAIL $($_.Exception.Message)"
 }
 
-Get-Process notepad, calc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+try {
+    Get-Process notepad, calc, win32calc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+} catch {
+    Log "STEP cleanup: WARN $($_.Exception.Message)"
+}
 Log "=== done ==="
+exit 0

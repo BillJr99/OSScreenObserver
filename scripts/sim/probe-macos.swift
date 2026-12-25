@@ -30,7 +30,7 @@ func shell(_ cmd: String) -> Int32 {
 func value(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
     var v: CFTypeRef?
     let e = AXUIElementCopyAttributeValue(el, name as CFString, &v)
-    guard e == 0, let v = v else { return nil }
+    guard e.rawValue == 0, let v = v else { return nil }
     return v
 }
 
@@ -75,29 +75,29 @@ log("STEP ax_trusted: \(trusted ? "OK" : "NO")")
 let main = CGMainDisplayID()
 log("STEP display_size: OK \(CGDisplayPixelsWide(main))x\(CGDisplayPixelsHigh(main))")
 
-if let img = CGWindowListCreateImage(.null, .optionOnScreenOnly, kCGNullWindowID, .bestResolution) {
-    let rep = NSBitmapImageRep(cgImage: img)
+let cap = shell("screencapture -x screenshot.png")
+log("STEP screencapture: \(cap == 0 ? "OK" : "FAIL") rc=\(cap) file=screenshot.png")
+if let data = try? Data(contentsOf: URL(fileURLWithPath: "screenshot.png")),
+   let rep = NSBitmapImageRep(data: data) {
     let w = rep.pixelsWide, h = rep.pixelsHigh
     var nonblack = 0, total = 0
     for x in stride(from: 0, to: w, by: 40) {
         for y in stride(from: 0, to: h, by: 40) {
             total += 1
-            let c = rep.colorAt(x: x, y: y)
-            if c.redComponent > 0.06 || c.greenComponent > 0.06 || c.blueComponent > 0.06 { nonblack += 1 }
+            if let c = rep.colorAt(x: x, y: y) {
+                if c.redComponent > 0.06 || c.greenComponent > 0.06 || c.blueComponent > 0.06 { nonblack += 1 }
+            }
         }
     }
     log("STEP screenshot: OK nonblack=\(nonblack)/\(total)")
-    if let data = rep.representation(using: .png, properties: [:]) {
-        try? data.write(to: URL(fileURLWithPath: "screenshot.png"))
-    }
 } else {
     log("STEP screenshot: FAIL no image")
 }
 
 let sys = AXUIElementCreateSystemWide()
 var focused: CFTypeRef?
-let ferr = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElement as CFString, &focused)
-log("STEP ax_focused: \(ferr == 0 ? "OK" : "FAIL") error=\(ferr)")
+let ferr = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &focused)
+log("STEP ax_focused: \(ferr.rawValue == 0 ? "OK" : "FAIL") error=\(ferr.rawValue)")
 
 let rc = shell("open -a TextEdit")
 log("STEP textedit_start: \(rc == 0 ? "OK" : "FAIL") rc=\(rc)")
@@ -119,7 +119,8 @@ log("STEP textedit_tree: OK lines=\(teLines.count) file=textedit-tree.txt")
 let src = CGEventSource(stateID: .combinedSessionState)
 let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)
 let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)
-down?.keyboardSetUnicodeString("Hello OSO")
+let typed = Array("Hello OSO".utf16)
+down?.keyboardSetUnicodeString(typed.count, unicodeString: typed)
 down?.post(tap: .cgSessionEventTap)
 up?.post(tap: .cgSessionEventTap)
 Thread.sleep(forTimeInterval: 1.0)
@@ -159,7 +160,7 @@ if calcPid > 0 {
     for label in ["4", "+", "5", "="] {
         if let b = findLabel(appEl, label, 0) {
             let e = AXUIElementPerformAction(b, kAXPressAction as CFString)
-            log("STEP calc_click: \(e == 0 ? "OK" : "FAIL") label=\(label) error=\(e)")
+            log("STEP calc_click: \(e.rawValue == 0 ? "OK" : "FAIL") label=\(label) error=\(e.rawValue)")
             Thread.sleep(forTimeInterval: 0.4)
         } else {
             log("STEP calc_click: FAIL label=\(label) not found")
