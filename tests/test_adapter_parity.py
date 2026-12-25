@@ -287,6 +287,74 @@ def test_api_action_unknown_action_names_the_known_ones(client):
 
 
 # ---------------------------------------------------------------------------
+# The tool-level window answers (tools/actions.bring_to_foreground)
+# ---------------------------------------------------------------------------
+
+def _tool_ctx(observer, config):
+    import tools as _tools
+
+    return _tools.ToolContext(observer=observer, renderer=None, describer=None,
+                              config=config)
+
+
+def test_bring_to_foreground_without_a_window_argument_is_400(config, observer):
+    import tools.actions as actions
+
+    out = actions.bring_to_foreground(_tool_ctx(observer, config), {})
+    assert out["ok"] is False
+    assert out["error"]["code"] == Code.BAD_REQUEST
+    assert "window_uid or window_index is required" in out["error"]["message"]
+
+
+def test_bring_to_foreground_with_an_absent_window_is_window_gone(config, observer):
+    import tools.actions as actions
+
+    out = actions.bring_to_foreground(_tool_ctx(observer, config), {"window_index": 99})
+    assert out["ok"] is False
+    assert out["error"]["code"] == Code.WINDOW_GONE
+    assert "no window with index 99" in out["error"]["message"]
+    assert "(3 windows)" in out["error"]["message"]
+
+
+# ---------------------------------------------------------------------------
+# S-09: /api/action is not a way around the confirmation gate
+# ---------------------------------------------------------------------------
+
+# Each element verb and the dedicated route that owns it.  A rule that names
+# "File" requires a confirm_token; both surfaces must answer the same.
+_VERB_ROUTES = {
+    "click_element": "/api/element/click",
+    "focus_element": "/api/element/focus",
+    "set_value": "/api/element/set_value",
+    "invoke_element": "/api/element/invoke",
+    "select_option": "/api/element/select",
+}
+
+
+@pytest.fixture()
+def confirming_app(app, config):
+    config["confirmation_required"] = [{"name_regex": "(?i)file"}]
+    return app
+
+
+@pytest.mark.parametrize("verb", sorted(_VERB_ROUTES))
+def test_api_action_and_the_element_route_agree_behind_the_gate(
+        confirming_app, verb):
+    client = confirming_app.test_client()
+    body = {"window_index": 0, "selector": 'Window/MenuBar/MenuItem[name="File"]',
+            "value": "x", "option_name": "File"}
+
+    via_action = client.post("/api/action", json={"action": verb, **body})
+    via_route = client.post(_VERB_ROUTES[verb], json=body)
+
+    assert via_action.status_code == via_route.status_code, (verb, via_action.status_code,
+                                                             via_route.status_code)
+    left, right = via_action.get_json(), via_route.get_json()
+    assert left["ok"] is False and right["ok"] is False, verb
+    assert left["error"]["code"] == right["error"]["code"] == Code.CONFIRMATION_REQUIRED
+
+
+# ---------------------------------------------------------------------------
 # The recording stand-in
 # ---------------------------------------------------------------------------
 
