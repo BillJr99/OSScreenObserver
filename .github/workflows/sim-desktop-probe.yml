@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Probe Windows desktop
-        shell: pwsh
+        shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE/scripts/sim/probe-windows.ps1"
       - name: Upload Windows probe evidence
