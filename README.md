@@ -11,6 +11,33 @@ Both interfaces share the same underlying observer and can run simultaneously.
 
 ---
 
+## Service key
+
+The inspector and the action API require a service key: the header `X-Service-Key`, compared with
+`hmac.compare_digest`. Only `/api/healthz` answers without it, and only with
+`{"ok":true,"auth":"required"}`.
+
+Each repository holds one key at `local-keys/service.key`, created by its own script:
+
+```bash
+python scripts/generate_service_key.py            # create when missing (43+ characters, mode 0600)
+python scripts/generate_service_key.py --check    # present/missing and permissions; never prints the key
+python scripts/generate_service_key.py --rotate   # replace it (clients must restart)
+python scripts/generate_service_key.py --copy-from ../OtherRepo/local-keys/service.key
+```
+
+The script is standard library only and is the same file in the three GUI repositories. It refuses to
+write unless `.gitignore` already names `/local-keys/` and git agrees, so a key cannot be committed by
+accident. The key is never printed or logged.
+
+Lookup order for the running services: the environment variable `GUI_SERVICE_KEY`, then the file named
+by `GUI_SERVICE_KEY_FILE`, then this repository's own `local-keys/service.key`; a server with no key
+creates its own file at start, and does not start without one.
+
+Limits, stated plainly: the key lives in your home directory, so any program running as the same user
+can read it. It protects the API from other people on the network, not from other processes you run.
+
+
 ## REST API
 
 OSScreenObserver exposes a full REST API on port `5001` (configurable). Most `/api/*` endpoints return JSON; `/api/metrics` returns `text/plain` (Prometheus format) and `/` returns HTML.
