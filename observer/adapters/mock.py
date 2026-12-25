@@ -5,7 +5,6 @@ Split out of observer.py (P3); behavior is unchanged.
 """
 
 import io
-import traceback
 from typing import Any, Callable, Dict, List, Optional
 
 from observer.models import (
@@ -164,9 +163,8 @@ class MockAdapter:
             buf = io.BytesIO()
             img.save(buf, "PNG")
             return buf.getvalue()
-        except Exception as e:
-            print(f"[MockAdapter:get_screenshot] {e}")
-            traceback.print_exc()
+        except Exception:
+            # stdout is the MCP channel; a diagnostic here would break framing.
             return None
 
     # The actions this adapter can perform.  get_capabilities publishes it so a
@@ -188,30 +186,11 @@ class MockAdapter:
                                                    value=value, hwnd=hwnd)
             if handled is not None:
                 return handled
-        # The mock performs the same pyautogui calls as a real adapter, so a
-        # test can record them and a caller still gets the same answer shape.
-        try:
-            import pyautogui
-            if action == "click_at" and isinstance(value, dict):
-                from observer.adapters.linux import _click_at
-                return _click_at(pyautogui, value)
-            if action == "scroll" and isinstance(value, dict):
-                clicks = int(value.get("clicks", 3))
-                pyautogui.scroll(clicks, x=value.get("x"), y=value.get("y"))
-                return {"success": True, "action": "scroll", "clicks": clicks}
-            if action == "type" and value:
-                pyautogui.write(str(value), interval=0.02)
-                return {"success": True, "action": "type"}
-            if action == "key" and value:
-                pyautogui.hotkey(*str(value).lower().split("+"))
-                return {"success": True, "action": "key"}
-        except Exception as e:
-            print(f"[MockAdapter:perform_action] {e}")
-            traceback.print_exc()
+        # The mock takes the same calls as a real adapter but performs none of
+        # them, so it never needs pyautogui (which needs a DISPLAY) and never
+        # writes to stdout, which the MCP channel shares.
         return {
             "success": True,
             "action": action,
             "note": "Mock adapter — no real OS action performed",
         }
-
-

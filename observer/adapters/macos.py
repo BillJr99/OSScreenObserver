@@ -11,7 +11,12 @@ import traceback
 from typing import Any, Dict, List, Optional
 
 from errors import Code
-from observer.adapters.linux import _action_error, _click_at
+from observer.adapters.actions import (
+    _action_error,
+    click_at as _click_at_impl,
+    require_value,
+    scroll as _scroll_impl,
+)
 from observer.models import Bounds, UIElement, WindowInfo
 
 logger = logging.getLogger(__name__)
@@ -72,25 +77,29 @@ class MacOSAdapter:
         return {"actions": dict(self.ACTIONS)}
 
     def perform_action(self, action: str, element_id=None,
-                       value: Any = None, hwnd=None) -> Dict:
+                       value: Any = None, hwnd=None) -> Dict[str, Any]:
         try:
             import pyautogui
             if action == "type":
-                if not value:
-                    return _action_error(Code.BAD_REQUEST, "value is required")
+                refusal = require_value(value)
+                if refusal:
+                    return refusal
                 pyautogui.write(str(value), interval=0.02)
                 return {"success": True, "action": "type"}
             if action == "key":
-                if not value:
-                    return _action_error(Code.BAD_REQUEST, "value is required")
+                refusal = require_value(value)
+                if refusal:
+                    return refusal
                 pyautogui.hotkey(*str(value).lower().split("+"))
                 return {"success": True, "action": "key"}
-            if action == "click_at" and isinstance(value, dict):
-                return _click_at(pyautogui, value)
-            if action == "scroll" and isinstance(value, dict):
-                clicks = int(value.get("clicks", 3))
-                pyautogui.scroll(clicks, x=value.get("x"), y=value.get("y"))
-                return {"success": True, "action": "scroll", "clicks": clicks}
+            if action == "click_at":
+                if not isinstance(value, dict):
+                    return _action_error(Code.BAD_REQUEST, "click_at needs x and y")
+                return _click_at_impl(pyautogui, value)
+            if action == "scroll":
+                if not isinstance(value, dict):
+                    return _action_error(Code.BAD_REQUEST, "scroll needs clicks")
+                return _scroll_impl(pyautogui, value)
             if not self.ACTIONS.get(action, False):
                 return _action_error(Code.PLATFORM_UNSUPPORTED,
                                      f"action not supported here: {action}")

@@ -77,7 +77,14 @@ def _new(adapter_name):
 
 
 def _runtime_adapters():
-    return [a for a in _ADAPTERS if a != "windows" or _WINDOWS_OK]
+    """Adapters whose real code can run here and is driven through pyautogui.
+
+    ``mock`` is excluded: it records the call instead of moving the pointer, and
+    must never import pyautogui (it needs a DISPLAY and would write to stdout,
+    which the MCP channel shares).
+    """
+    return [a for a in _ADAPTERS
+            if a != "mock" and (a != "windows" or _WINDOWS_OK)]
 
 
 def _caps(adapter_name):
@@ -192,6 +199,26 @@ def test_scroll_answers_the_same_shape(adapter_name):
             "scroll", None, {"clicks": 3, "x": 100, "y": 100})
     assert out.get("success") is True, (adapter_name, out)
     assert calls["scroll"] == (3, 100, 100), (adapter_name, calls)
+
+
+def test_the_mock_never_writes_to_stdout(monkeypatch, capsys):
+    """The mock is the MCP server's adapter; a diagnostic on stdout would break
+    the JSON-RPC framing, and importing pyautogui needs a DISPLAY it may not
+    have.  A click must answer cleanly with neither."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_pyautogui(name, *args, **kwargs):
+        if name == "pyautogui" or name.startswith("pyautogui."):
+            raise ImportError("no DISPLAY here")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_pyautogui)
+    out = _new("mock").perform_action("click_at", None, {"x": 10, "y": 20})
+    captured = capsys.readouterr()
+    assert out["success"] is True, out
+    assert captured.out == "", captured.out
 
 
 def test_scroll_defaults_to_three_clicks_without_a_position():
