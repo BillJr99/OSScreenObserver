@@ -61,7 +61,6 @@ def walk_raw(iuia, elem, depth=0, max_depth=4, out=None, prefix=""):
 def main():
     print("=== sim-win raw UIA check ===", flush=True)
     try:
-        import win32gui
         from pywinauto.uia_defines import IUIA
     except Exception as e:
         print(f"IMPORT FAIL: {type(e).__name__}: {e}", flush=True)
