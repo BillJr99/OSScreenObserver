@@ -20,15 +20,18 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 from winread import (calc_display, edit_text, find_windows, foreground_window,
                      mouse_pos, shot_region, top_level_classes)
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# This file lives at scripts/sim/, so the repo root is three levels up. Two
+# lands on scripts/, where there is no main.py and the server never starts.
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 REST = os.environ.get("OSO_REST", "http://127.0.0.1:5001")
 
-RESULTS = []          # (tool, ok, note)
-RAW_CALLS = []        # full request/response log
+RESULTS: list[tuple[str, bool, str]] = []   # (tool, ok, note)
+RAW_CALLS: list[dict[str, Any]] = []        # full request/response log
 
 
 # ─── REST ─────────────────────────────────────────────────────────────────────
