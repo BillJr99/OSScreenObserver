@@ -7,7 +7,6 @@ Split out of observer.py (P3); behavior is unchanged.
 
 import io
 import logging
-import traceback
 from typing import Any, Dict, List, Optional
 
 from errors import Code
@@ -58,8 +57,7 @@ class LinuxAdapter:
                                           window_uid=f"x11:{hwnd:x}"))
             return windows
         except Exception as e:
-            print(f"[LinuxAdapter:list_windows] {e}")
-            traceback.print_exc()
+            logger.warning("[LinuxAdapter:list_windows] wmctrl failed: %s", e)
             return []
 
     def _list_windows_xlib(self) -> List[WindowInfo]:
@@ -105,8 +103,7 @@ class LinuxAdapter:
                     continue
             return windows
         except Exception as e:
-            print(f"[LinuxAdapter:_list_windows_xlib] {e}")
-            traceback.print_exc()
+            logger.warning("[LinuxAdapter:_list_windows_xlib] %s", e)
             return []
 
     def get_element_tree(self, hwnd=None) -> Optional[UIElement]:
@@ -140,8 +137,11 @@ class LinuxAdapter:
     # The actions this adapter can perform.  get_capabilities publishes it so a
     # caller can see what a click here is worth before making it.
     ACTIONS = {
-        "type": True, "key": True, "click": True, "focus": True,
-        "click_at": True, "scroll": True, "invoke": True,
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
     }
 
     def get_capabilities(self) -> Dict[str, Any]:
@@ -176,6 +176,4 @@ class LinuxAdapter:
                                      f"action not supported here: {action}")
             return {"success": False, "error": f"Unsupported: {action}"}
         except Exception as e:
-            print(f"[LinuxAdapter:perform_action] {e}")
-            traceback.print_exc()
             return {"success": False, "error": str(e)}

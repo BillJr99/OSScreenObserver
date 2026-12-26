@@ -43,11 +43,14 @@ _ADAPTERS = {
 # The action each registry tool maps to.  A tool with no entry is read-only or
 # does its own input (hover_at, drag, the element verbs that call click_at).
 _TOOL_ACTION = {
-    "click_element": "click", "focus_element": "focus", "set_value": "type",
-    "invoke_element": "invoke", "select_option": "invoke",
+    # The element verbs resolve an element and then call a coordinate action or
+    # type, so the adapter's name for them is the one they end in.
+    "click_element": "click_at", "focus_element": "click_at",
+    "set_value": "type", "invoke_element": "click_at",
+    "select_option": "click_at",
     "click_at": "click_at", "type_text": "type", "press_key": "key",
-    "scroll": "scroll", "bring_to_foreground": "focus",
-    "click_element_and_observe": "click",
+    "scroll": "scroll", "bring_to_foreground": "click_at",
+    "click_element_and_observe": "click_at",
     "type_and_observe": "type",
     "press_key_and_observe": "key",
 }
@@ -240,10 +243,15 @@ def test_click_at_uses_the_button_and_double_flag():
 
 
 def test_click_at_checks_the_bounds():
+    """Outside the union of every monitor: refused.  (-1, 0) is on the left
+    monitor in the fake desktop, so it must be accepted instead."""
     with _patched_pyautogui(_FakePyautogui({})):
-        out = _new("linux").perform_action("click_at", None, {"x": -1, "y": 0})
-    assert out["success"] is False
-    assert out["error"]["code"] == Code.BAD_REQUEST
+        on_left = _new("linux").perform_action("click_at", None, {"x": -1, "y": 0})
+        off_screen = _new("linux").perform_action("click_at", None,
+                                                  {"x": 99999, "y": 0})
+    assert on_left["success"] is True, on_left
+    assert off_screen["success"] is False
+    assert off_screen["error"]["code"] == Code.BAD_REQUEST
 
 
 def test_an_empty_type_or_key_value_is_a_bad_request_not_unsupported():
@@ -343,9 +351,11 @@ def test_api_action_and_the_element_route_agree_behind_the_gate(
     client = confirming_app.test_client()
     body = {"window_index": 0, "selector": 'Window/MenuBar/MenuItem[name="File"]',
             "value": "x", "option_name": "File"}
+    headers = {"X-Service-Key": "test-key-not-a-real-one"}
 
-    via_action = client.post("/api/action", json={"action": verb, **body})
-    via_route = client.post(_VERB_ROUTES[verb], json=body)
+    via_action = client.post("/api/action", json={"action": verb, **body},
+                             headers=headers)
+    via_route = client.post(_VERB_ROUTES[verb], json=body, headers=headers)
 
     assert via_action.status_code == via_route.status_code, (verb, via_action.status_code,
                                                              via_route.status_code)
@@ -369,6 +379,10 @@ class _FakePyautogui:
 
     def size(self):
         return (1920, 1080)
+
+    def monitors(self):
+        """A second monitor to the right and one to the left, as mss reports them."""
+        return [(0, 0, 1920, 1080), (1920, 0, 1280, 1024), (-1280, 0, 1280, 1024)]
 
     def click(self, x, y, button="left", clicks=1):
         self.calls["click"] = (x, y, button, clicks)

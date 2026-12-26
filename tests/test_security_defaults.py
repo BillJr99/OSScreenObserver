@@ -66,7 +66,7 @@ def test_bind_warning_none_for_loopback():
 def test_bind_warning_for_all_interfaces():
     w = bind_warning("0.0.0.0")
     assert w is not None
-    assert "unauthenticated action API exposed to the network" in w
+    assert "action API exposed to the network" in w
 
 
 def test_bind_warning_for_lan_address():
@@ -79,25 +79,48 @@ def test_bind_warning_for_lan_address():
 
 
 def _make_client(cors_origins=None):
+    import os
     from ascii_renderer import ASCIIRenderer
     from description import DescriptionGenerator
     from observer import ScreenObserver
     from web_inspector import create_web_app
 
+    # The inspection server takes the key on every route but /api/healthz; this
+    # made-up key keeps the test away from any real key file.
+    os.environ.setdefault("GUI_SERVICE_KEY", "test-key-not-a-real-one")
     cfg = copy.deepcopy(_DEFAULT_CONFIG)
     cfg["mock"] = True
     if cors_origins is not None:
         cfg["web_ui"]["cors_origins"] = cors_origins
     app = create_web_app(ScreenObserver(cfg), ASCIIRenderer(cfg),
                          DescriptionGenerator(cfg), cfg)
-    return app.test_client()
+    cl = app.test_client()
+    # The inspection server takes the key on every route but /api/healthz, and
+    # these tests are about the CORS headers, not about the gate.
+    base_get, base_post = cl.get, cl.post
+    key = {"X-Service-Key": "test-key-not-a-real-one"}
+
+    def merged(kwargs):
+        headers = dict(kwargs.get("headers") or {})
+        headers.update(key)
+        return {**kwargs, "headers": headers}
+
+    cl.get = lambda path, *a, **k: base_get(path, *a, **merged(k))
+    cl.post = lambda path, *a, **k: base_post(path, *a, **merged(k))
+    return cl
 
 
 def test_no_cors_headers_by_default(fresh_session):
     client = _make_client()
+    # A cross-site Origin is refused by the browser checks before CORS is
+    # considered, so the request never reaches the route.
     r = client.get("/api/windows", headers={"Origin": "http://evil.example"})
-    assert r.status_code == 200
+    assert r.status_code == 403
     assert "Access-Control-Allow-Origin" not in r.headers
+    # Same-origin reaches the route, and still gets no CORS header.
+    same = client.get("/api/windows")
+    assert same.status_code == 200
+    assert "Access-Control-Allow-Origin" not in same.headers
 
 
 def test_no_cors_on_action_by_default(fresh_session):
@@ -105,7 +128,11 @@ def test_no_cors_on_action_by_default(fresh_session):
     r = client.post("/api/action",
                     json={"action": "click_at", "x": 10, "y": 10},
                     headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
     assert "Access-Control-Allow-Origin" not in r.headers
+    same = client.post("/api/action",
+                       json={"action": "click_at", "x": 10, "y": 10})
+    assert "Access-Control-Allow-Origin" not in same.headers
 
 
 def test_no_cors_preflight_grant_on_action_by_default(fresh_session):
@@ -137,4 +164,6 @@ def test_cors_explicit_origin_allowed(fresh_session):
 def test_cors_explicit_origin_rejects_others(fresh_session):
     client = _make_client(cors_origins=["http://localhost:3000"])
     r = client.get("/api/windows", headers={"Origin": "http://evil.example"})
+    # The browser checks refuse an origin that is not the allowlist.
+    assert r.status_code == 403
     assert "Access-Control-Allow-Origin" not in r.headers

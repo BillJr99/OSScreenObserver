@@ -7,7 +7,6 @@ Split out of observer.py (P3); behavior is unchanged.
 
 import io
 import logging
-import traceback
 from typing import Any, Dict, List, Optional
 
 from errors import Code
@@ -42,8 +41,7 @@ class MacOSAdapter:
                                window_uid=f"mac:{i}")
                     for i, a in enumerate(apps)]
         except Exception as e:
-            print(f"[MacOSAdapter:list_windows] {e}")
-            traceback.print_exc()
+            logger.warning("[MacOSAdapter:list_windows] %s", e)
             return []
 
     def get_element_tree(self, hwnd=None) -> Optional[UIElement]:
@@ -62,15 +60,17 @@ class MacOSAdapter:
                 img.save(buf, "PNG")
                 return buf.getvalue()
         except Exception as e:
-            print(f"[MacOSAdapter:get_screenshot] {e}")
-            traceback.print_exc()
+            logger.warning("[MacOSAdapter:get_screenshot] %s", e)
             return None
 
     # The actions this adapter can perform.  get_capabilities publishes it so a
     # caller can see what a click here is worth before making it.
     ACTIONS = {
-        "type": True, "key": True, "click": True, "focus": True,
-        "click_at": True, "scroll": True, "invoke": True,
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
     }
 
     def get_capabilities(self) -> Dict[str, Any]:
@@ -105,6 +105,4 @@ class MacOSAdapter:
                                      f"action not supported here: {action}")
             return {"success": False, "error": f"Unsupported: {action}"}
         except Exception as e:
-            print(f"[MacOSAdapter:perform_action] {e}")
-            traceback.print_exc()
             return {"success": False, "error": str(e)}

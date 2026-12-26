@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.user.conftest import KEY
+
 pytestmark = [pytest.mark.user, pytest.mark.needs_display]
 
 
@@ -20,7 +22,7 @@ def test_live_list_windows_finds_xterm(oso_server_factory, xterm_window, has_dis
     # Bring up OSO without --mock so it talks to the live X server.
     srv = oso_server_factory(mock=False)
     from tests.user.conftest import HttpJson
-    http = HttpJson(srv["base_url"])
+    http = HttpJson(srv["base_url"], headers=KEY)
     _, body = http.get("/api/windows")
     assert body["ok"] is True
     titles = [w["title"] for w in body["windows"]]
@@ -33,7 +35,7 @@ def test_live_screenshot_returns_png_data(oso_server_factory, xterm_window, has_
         pytest.skip("DISPLAY not set or xdpyinfo failed")
     srv = oso_server_factory(mock=False)
     from tests.user.conftest import HttpJson
-    http = HttpJson(srv["base_url"])
+    http = HttpJson(srv["base_url"], headers=KEY)
     _, body = http.get("/api/screenshot", {"window_index": 0})
     assert body["encoding"] == "base64"
     assert len(body["data"]) > 100

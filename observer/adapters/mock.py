@@ -171,8 +171,11 @@ class MockAdapter:
     # caller can see what a click here is worth before making it.  The mock
     # accepts every action the registry names: it records the call instead.
     ACTIONS = {
-        "type": True, "key": True, "click": True, "focus": True,
-        "click_at": True, "scroll": True, "invoke": True,
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
     }
 
     def get_capabilities(self) -> Dict[str, Any]:

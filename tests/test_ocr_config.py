@@ -123,6 +123,15 @@ def test_ascii_renderer_applies_tesseract_cmd_from_config(tmp_path):
     assert pytesseract.pytesseract.tesseract_cmd == target
 
 
+def _with_key(get):
+    """Add the made-up service key the inspection server requires."""
+    def wrapped(path, *args, **kwargs):
+        kwargs.setdefault("headers", {}).update(
+            {"X-Service-Key": "test-key-not-a-real-one"})
+        return get(path, *args, **kwargs)
+    return wrapped
+
+
 def test_get_ocr_tool_error_includes_hint(client):
     """tools.get_ocr surfaces the install hint when the binary is missing."""
     # Configure a bogus tesseract_cmd so the call fails predictably.
@@ -139,6 +148,8 @@ def test_get_ocr_tool_error_includes_hint(client):
     app = create_web_app(ScreenObserver(cfg), ASCIIRenderer(cfg),
                          DescriptionGenerator(cfg), cfg)
     cl = app.test_client()
+    # The inspection server takes the key on every route but /api/healthz.
+    cl.get = _with_key(cl.get)
     r = cl.get("/api/ocr?window_index=0").get_json()
     assert r["ok"] is False
     # Either message or context.hint must mention tesseract_cmd.

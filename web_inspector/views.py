@@ -32,10 +32,12 @@ def register_routes(
     describer: DescriptionGenerator,
     config:    dict,
     ctx:       _tools.ToolContext,
+    server_key: bytes = b"",
 ) -> None:
     """Define all routes on *app*, closing over the shared
     observer/renderer/describer instances (moved verbatim out of
-    create_web_app)."""
+    create_web_app).  *server_key* is the key the gate compares against, and the
+    one /api/healthz asks about."""
     def _tool_response(name: str, args: dict):
         result = _tools.dispatch(ctx, name, args)
         if not result.get("ok", True):
@@ -566,35 +568,18 @@ def register_routes(
             args = _merge_query()
         return _tool_response(name, args)
 
-    # /api/healthz must stay cheap enough to poll: the OCR diagnostic
-    # spawns a `tesseract --version` subprocess, so it is computed once
-    # per process and reused (binary availability doesn't change mid-run).
-    _healthz_ocr_cache: dict = {}
-
+    # /api/healthz is the one open route; its detail body needs the key.
     @app.route("/api/healthz")
     def api_healthz():
+        import service_key
+
+        from web_inspector.metrics import render_healthz
+        if not service_key.key_matches(
+                request.headers.get(service_key.HEADER, "").encode(),
+                server_key):
+            return jsonify({"ok": True, "auth": "required"})
         from session import get_session
-        s = get_session()
-        out = {
-            "ok": True,
-            "uptime_s": int(s.steps.uptime_s),
-            "step_count": s.steps.count,
-            "adapter": type(observer._adapter).__name__,
-            "version": (config.get("mcp", {}) or {}).get("version", "0.2.0"),
-            # P2 telemetry: cache effectiveness + capture-latency summary.
-            "tree_cache": s.tree_cache.counters(),
-        }
-        # Surface common misconfigurations.
-        try:
-            from main import config_load_status
-            out.update(config_load_status())
-        except Exception as e:
-            logger.debug(f"healthz: config_load_status unavailable: {e}")
-        try:
-            if "ocr" not in _healthz_ocr_cache:
-                from ocr_util import diagnose as _ocr_diag
-                _healthz_ocr_cache["ocr"] = _ocr_diag(config)
-            out["ocr"] = _healthz_ocr_cache["ocr"]
-        except Exception as e:
-            logger.debug(f"healthz: OCR diagnose failed: {e}")
-        return jsonify(out)
+        return jsonify(render_healthz(
+            get_session(), adapter_name=type(observer._adapter).__name__,
+            version=(config.get("mcp", {}) or {}).get("version", "0.2.0"),
+            config=config))

@@ -14,8 +14,23 @@ Both interfaces share the same underlying observer and can run simultaneously.
 ## Service key
 
 The inspector and the action API require a service key: the header `X-Service-Key`, compared with
-`hmac.compare_digest`. Only `/api/healthz` answers without it, and only with
-`{"ok":true,"auth":"required"}`.
+`hmac.compare_digest`. Every route takes it — the static page, `/api/tools`, `/api/action`,
+`/api/screenshot`, `/api/metrics` and any route added later — because one `before_request` gate
+covers them all. Only `/api/healthz` answers without it, and only with
+`{"ok":true,"auth":"required"}`; with the key it reports the usual detail.
+
+The browser checks run first, on every path including the open ones, so a cross-site request is refused
+even with the right key: `Host` must be a loopback name or one in `web_ui.allowed_hosts`, an `Origin`
+must be this server's own origin or in `web_ui.cors_origins`, and `Sec-Fetch-Site: cross-site` is
+refused.
+
+The bundled inspector page cannot send a header, so it signs in with a one-time code: startup prints a
+URL whose fragment carries the code (`http://127.0.0.1:5001/#code=…`), the page spends it on
+`POST /api/session/redeem`, and the cookie that comes back is HttpOnly, SameSite=Strict, in memory
+only, and 12 hours. The fragment is never sent to the server, so the code cannot leak through a log or
+a Referer, and the key itself never reaches the page.
+
+MCP over stdio takes no key: it has no network surface.
 
 Each repository holds one key at `local-keys/service.key`, created by its own script:
 
@@ -45,9 +60,9 @@ OSScreenObserver exposes a full REST API on port `5001` (configurable). Most `/a
 > ### Security & Network Bind Defaults
 >
 > **The default bind host is `127.0.0.1` (loopback-only) on port `5001`.**
-> The REST API has **no authentication** — any client that can reach the port can call every endpoint, including `/api/action`, which can click, type, and otherwise control the host desktop. Binding to loopback by default means only processes on the same machine can reach it.
+> Every route takes the [service key](#service-key) except `GET /api/healthz`, so a client must hold the key as well as reach the port. `/api/action` can click, type and otherwise control the host desktop, and the browser checks refuse a cross-site request even with the right key. Binding to loopback by default still means only processes on the same machine can reach it at all.
 >
-> **Opt-in network exposure (Docker, isolated test VMs):** pass the bind host explicitly on the command line or in config — this is the deliberate opt-in path, and startup prints a prominent warning whenever the bind is non-loopback ("unauthenticated action API exposed to the network"):
+> **Opt-in network exposure (Docker, isolated test VMs):** pass the bind host explicitly on the command line or in config — this is the deliberate opt-in path, and startup prints a prominent warning whenever the bind is non-loopback ("action API exposed to the network"):
 >
 > ```bash
 > # Explicit opt-in — e.g. inside a container whose port is published

@@ -1,12 +1,46 @@
-"""Prometheus metrics text for the web inspector.
+"""The /api/healthz detail body and the /api/metrics text.
 
-Split out of web_inspector/views.py (the module-size guard caps a module at
-~600 lines); behavior is unchanged.
+Both live here so web_inspector/views.py stays under the 600-line module cap;
+the behavior is unchanged.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import Any, Dict
+
+logger = logging.getLogger(__name__)
+
+_healthz_ocr_cache: Dict[str, Any] = {}
+
+
+def render_healthz(session: Any, *, adapter_name: str, version: str,
+                   config: dict) -> dict:
+    """The full /api/healthz body, which needs the key: uptime, step count, the
+    adapter and the tree-cache counters, plus the config and OCR diagnostics."""
+    out = {
+        "ok": True,
+        "uptime_s": int(session.steps.uptime_s),
+        "step_count": session.steps.count,
+        "adapter": adapter_name,
+        "version": version,
+        # P2 telemetry: cache effectiveness + capture-latency summary.
+        "tree_cache": session.tree_cache.counters(),
+    }
+    # Surface common misconfigurations.
+    try:
+        from main import config_load_status
+        out.update(config_load_status())
+    except Exception as e:
+        logger.debug(f"healthz: config_load_status unavailable: {e}")
+    try:
+        if "ocr" not in _healthz_ocr_cache:
+            from ocr_util import diagnose as _ocr_diag
+            _healthz_ocr_cache["ocr"] = _ocr_diag(config)
+        out["ocr"] = _healthz_ocr_cache["ocr"]
+    except Exception as e:
+        logger.debug(f"healthz: OCR diagnose failed: {e}")
+    return out
 
 
 def render_metrics(session: Any) -> str:

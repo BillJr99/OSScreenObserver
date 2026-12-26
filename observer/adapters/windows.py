@@ -6,7 +6,6 @@ Split out of observer.py (P3); behavior is unchanged.
 
 import io
 import logging
-import traceback
 from typing import Any, Dict, List, Optional
 
 from errors import Code
@@ -83,8 +82,7 @@ class WindowsAdapter:
             self._Application = Application
             logger.info("[WindowsAdapter:__init__] pywinauto/pywin32 ready")
         except ImportError as e:
-            print(f"[WindowsAdapter:__init__] Missing dependency: {e}")
-            traceback.print_exc()
+            logger.warning("[WindowsAdapter:__init__] missing dependency: %s", e)
             raise
 
     def list_windows(self) -> List[WindowInfo]:
@@ -124,8 +122,7 @@ class WindowsAdapter:
             win32gui.EnumWindows(_cb, None)
             return sorted(results, key=lambda w: (not w.is_focused, w.title.lower()))
         except Exception as e:
-            print(f"[WindowsAdapter:list_windows] {e}")
-            traceback.print_exc()
+            logger.warning("[WindowsAdapter:list_windows] %s", e)
             return []
 
     def get_windows_above_bounds(self, hwnd) -> List[Bounds]:
@@ -161,7 +158,7 @@ class WindowsAdapter:
             if hwnd is None:
                 hwnd = win32gui.GetForegroundWindow()
         except Exception as e:
-            print(f"[WindowsAdapter:get_element_tree] win32gui: {e}")
+            logger.warning("[WindowsAdapter] win32gui unavailable: %s", e)
             return None
 
         # Run both walkers and synthesise: UIA crosses Chromium fragment boundaries
@@ -208,7 +205,7 @@ class WindowsAdapter:
             if hwnd is None:
                 hwnd = win32gui.GetForegroundWindow()
         except Exception as e:
-            print(f"[WindowsAdapter:get_element_subtree] win32gui: {e}")
+            logger.warning("[WindowsAdapter] win32gui unavailable: %s", e)
             return None
 
         if max_depth is None:
@@ -470,8 +467,7 @@ class WindowsAdapter:
 
             return elem
         except Exception as e:
-            print(f"[WindowsAdapter:_walk:{elem_id}] {e}")
-            traceback.print_exc()
+            logger.warning("[WindowsAdapter:_walk:%s] %s", elem_id, e)
             return UIElement(elem_id, "[error]", "Unknown", bounds=Bounds(0, 0, 0, 0))
 
     def _synthesize_trees(self, primary: UIElement, secondary: UIElement) -> UIElement:
@@ -613,15 +609,16 @@ class WindowsAdapter:
                     img.save(buf, "PNG")
                     return buf.getvalue()
             except Exception as e2:
-                print(f"[WindowsAdapter:get_screenshot] {e2}")
-                traceback.print_exc()
                 return None
 
     # The actions this adapter can perform.  get_capabilities publishes it so a
     # caller can see what a click here is worth before making it.
     ACTIONS = {
-        "type": True, "key": True, "click": True, "focus": True,
-        "click_at": True, "scroll": True, "invoke": True,
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
     }
 
     def get_capabilities(self) -> Dict[str, Any]:
@@ -664,6 +661,4 @@ class WindowsAdapter:
             else:
                 return {"success": False, "error": f"Unsupported action: {action}"}
         except Exception as e:
-            print(f"[WindowsAdapter:perform_action] {e}")
-            traceback.print_exc()
             return {"success": False, "error": str(e)}
