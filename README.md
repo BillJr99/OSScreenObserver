@@ -31,8 +31,10 @@ spends it on `POST /api/session/redeem`, and clears it from the address bar. The
 back is HttpOnly, SameSite=Strict, in memory only, and 12 hours, and the server accepts it only for a
 request that also carries this server's own Origin or Referer. The fragment is never sent to the
 server, so the code cannot leak through a log or a Referer, and the key itself never reaches the page.
-Without a session the page says so and how to get a new link. A code is one use and five minutes, and at
-most 20 sessions are live at once.
+Without a session the page says so and how to get a new link. A code is one use and five minutes, so a
+link works once and only in that window; a reload or a second tab keeps the 12 hour cookie and needs no
+new link, and a code that is spent or expired means restarting the server prints a fresh one. At most 20
+sessions are live at once.
 
 MCP over stdio takes no key: it has no network surface.
 

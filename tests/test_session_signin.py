@@ -78,6 +78,16 @@ def test_the_page_script_spends_the_fragment_it_was_given():
     assert "replaceState" in body, "the page leaves the code in the address bar"
 
 
+def test_a_reload_without_the_fragment_still_uses_the_cookie():
+    """A reload or a second tab has no fragment; the 12 h cookie must be the
+    session, or every reload would send the user back to a restart."""
+    script = re.search(r"<script>(.*)</script>", _HTML, re.S).group(1)
+    assert "hasSession" in script, "the page never asks the API whether the cookie is good"
+    assert "fetch('/api/windows')" in script, "the session probe is not a keyed GET"
+    # The no-fragment branch must not be the NO SESSION branch.
+    assert "else if (!(await hasSession()))" in script
+
+
 # ---------------------------------------------------------------------------
 # The code
 # ---------------------------------------------------------------------------

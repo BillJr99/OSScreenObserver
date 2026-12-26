@@ -1139,24 +1139,35 @@ function truncate(s, n) { return s.length > n ? s.slice(0, n-1) + '…' : s; }
 // not stay in the address bar or a history entry.
 async function signIn() {
   const hash = window.location.hash.replace(/^#/, '');
-  if (!hash) { showNoSession(); return; }
-  let ok = false;
-  try {
-    const r = await fetch('/api/session/redeem', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({code: hash}),
-    });
-    ok = r.ok;
-  } catch (e) { ok = false; }
-  // Drop the fragment either way; it is one use and never needed again.
-  history.replaceState(null, '', window.location.pathname + window.location.search);
-  if (!ok) {
+  if (hash) {
+    let ok = false;
+    try {
+      const r = await fetch('/api/session/redeem', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({code: hash}),
+      });
+      ok = r.ok;
+    } catch (e) { ok = false; }
+    // Drop the fragment either way; it is one use and never needed again.
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!ok) { showNoSession(); return; }
+  } else if (!(await hasSession())) {
+    // A reload or a second tab has no fragment but may hold the 12 h cookie.
     showNoSession();
     return;
   }
   loadWindows(true);
   _populateToolList();
+}
+
+// True when the cookie this server issued is still good.  A cheap keyed GET is
+// the test; the session lives in the server's memory, not in the fragment.
+async function hasSession() {
+  try {
+    const r = await fetch('/api/windows');
+    return r.ok;
+  } catch (e) { return false; }
 }
 
 // Without a session the API answers 401, so the page says what to do instead of
