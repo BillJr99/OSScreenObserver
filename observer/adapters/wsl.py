@@ -7,7 +7,7 @@ Split out of observer.py (P3); behavior is unchanged.
 
 import logging
 import os
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from observer.adapters.linux import LinuxAdapter
 from observer.models import Bounds, WindowInfo
@@ -117,3 +117,17 @@ class WSLAdapter(LinuxAdapter):
     # ── get_windows_above_bounds: returns [] (inherited from LinuxAdapter) ────
     # ── get_element_tree: upgraded by linux_adapter.install_into if pyatspi ──
     # ── perform_action: inherited (pyautogui; needs DISPLAY) ─────────────────
+
+    # The actions this adapter can perform: the X11 half of LinuxAdapter, which
+    # is the only half that runs here (DISPLAY set), plus the PowerShell
+    # fallback that cannot move the pointer.  get_capabilities publishes it.
+    ACTIONS = {
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
+    }
+
+    def get_capabilities(self) -> Dict[str, Any]:
+        return {"actions": dict(self.ACTIONS)}

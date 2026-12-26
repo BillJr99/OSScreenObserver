@@ -6,9 +6,15 @@ Split out of observer.py (P3); behavior is unchanged.
 
 import io
 import logging
-import traceback
 from typing import Any, Dict, List, Optional
 
+from errors import Code
+from observer.adapters.actions import (
+    _action_error,
+    click_at as _click_at_impl,
+    require_value,
+    scroll as _scroll_impl,
+)
 from observer.models import (
     Bounds, UIElement, WindowInfo, find_element_by_path, prune_tree_depth,
 )
@@ -76,8 +82,7 @@ class WindowsAdapter:
             self._Application = Application
             logger.info("[WindowsAdapter:__init__] pywinauto/pywin32 ready")
         except ImportError as e:
-            print(f"[WindowsAdapter:__init__] Missing dependency: {e}")
-            traceback.print_exc()
+            logger.warning("[WindowsAdapter:__init__] missing dependency: %s", e)
             raise
 
     def list_windows(self) -> List[WindowInfo]:
@@ -117,8 +122,7 @@ class WindowsAdapter:
             win32gui.EnumWindows(_cb, None)
             return sorted(results, key=lambda w: (not w.is_focused, w.title.lower()))
         except Exception as e:
-            print(f"[WindowsAdapter:list_windows] {e}")
-            traceback.print_exc()
+            logger.warning("[WindowsAdapter:list_windows] %s", e)
             return []
 
     def get_windows_above_bounds(self, hwnd) -> List[Bounds]:
@@ -154,7 +158,7 @@ class WindowsAdapter:
             if hwnd is None:
                 hwnd = win32gui.GetForegroundWindow()
         except Exception as e:
-            print(f"[WindowsAdapter:get_element_tree] win32gui: {e}")
+            logger.warning("[WindowsAdapter] win32gui unavailable: %s", e)
             return None
 
         # Run both walkers and synthesise: UIA crosses Chromium fragment boundaries
@@ -201,7 +205,7 @@ class WindowsAdapter:
             if hwnd is None:
                 hwnd = win32gui.GetForegroundWindow()
         except Exception as e:
-            print(f"[WindowsAdapter:get_element_subtree] win32gui: {e}")
+            logger.warning("[WindowsAdapter] win32gui unavailable: %s", e)
             return None
 
         if max_depth is None:
@@ -463,8 +467,7 @@ class WindowsAdapter:
 
             return elem
         except Exception as e:
-            print(f"[WindowsAdapter:_walk:{elem_id}] {e}")
-            traceback.print_exc()
+            logger.warning("[WindowsAdapter:_walk:%s] %s", elem_id, e)
             return UIElement(elem_id, "[error]", "Unknown", bounds=Bounds(0, 0, 0, 0))
 
     def _synthesize_trees(self, primary: UIElement, secondary: UIElement) -> UIElement:
@@ -605,36 +608,57 @@ class WindowsAdapter:
                     buf = io.BytesIO()
                     img.save(buf, "PNG")
                     return buf.getvalue()
-            except Exception as e2:
-                print(f"[WindowsAdapter:get_screenshot] {e2}")
-                traceback.print_exc()
+            except Exception:
                 return None
 
+    # The actions this adapter can perform.  get_capabilities publishes it so a
+    # caller can see what a click here is worth before making it.
+    ACTIONS = {
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
+    }
+
+    def get_capabilities(self) -> Dict[str, Any]:
+        return {"actions": dict(self.ACTIONS)}
+
     def perform_action(self, action: str, element_id: Optional[str] = None,
-                       value: Any = None, hwnd=None) -> Dict:
+                       value: Any = None, hwnd=None) -> Dict[str, Any]:
         try:
             import pyautogui
 
-            if action == "type" and value:
+            if action == "type":
+                refusal = require_value(value)
+                if refusal:
+                    return refusal
                 pyautogui.write(str(value), interval=0.02)
                 return {"success": True, "action": "type", "text": value}
 
-            elif action == "key" and value:
+            elif action == "key":
+                refusal = require_value(value)
+                if refusal:
+                    return refusal
                 keys = str(value).lower().split("+")
                 pyautogui.hotkey(*keys)
                 return {"success": True, "action": "key", "keys": value}
 
-            elif action == "click_at" and isinstance(value, dict):
-                pyautogui.click(value["x"], value["y"])
-                return {"success": True, "action": "click_at", **value}
+            elif action == "click_at":
+                if not isinstance(value, dict):
+                    return _action_error(Code.BAD_REQUEST, "click_at needs x and y")
+                return _click_at_impl(pyautogui, value)
 
-            elif action == "scroll" and isinstance(value, dict):
-                pyautogui.scroll(value.get("clicks", 3), x=value.get("x"), y=value.get("y"))
-                return {"success": True, "action": "scroll"}
+            elif action == "scroll":
+                if not isinstance(value, dict):
+                    return _action_error(Code.BAD_REQUEST, "scroll needs clicks")
+                return _scroll_impl(pyautogui, value)
+
+            elif not self.ACTIONS.get(action, False):
+                return _action_error(Code.PLATFORM_UNSUPPORTED,
+                                     f"action not supported here: {action}")
 
             else:
                 return {"success": False, "error": f"Unsupported action: {action}"}
         except Exception as e:
-            print(f"[WindowsAdapter:perform_action] {e}")
-            traceback.print_exc()
             return {"success": False, "error": str(e)}

@@ -11,6 +11,54 @@ Both interfaces share the same underlying observer and can run simultaneously.
 
 ---
 
+## Service key
+
+The inspector and the action API require a service key: the header `X-Service-Key`, compared with
+`hmac.compare_digest`. Every route takes it — the static page, `/api/tools`, `/api/action`,
+`/api/screenshot`, `/api/metrics` and any route added later — because one `before_request` gate
+covers them all. Only `/api/healthz` answers without it, and only with
+`{"ok":true,"auth":"required"}`; with the key it reports the usual detail.
+
+The browser checks run first, on every path including the open ones, so a cross-site request is refused
+even with the right key: `Host` must be a loopback name or one in `web_ui.allowed_hosts`, an `Origin`
+must be this server's own origin or in `web_ui.cors_origins`, and `Sec-Fetch-Site: cross-site` is
+refused.
+
+The bundled inspector page cannot send a header, so it signs in with a one-time code. Startup prints a
+link on stderr (`[screen_observer] Open the inspector: http://127.0.0.1:5001/#…`), never on stdout,
+which is the MCP channel, and never into a log file. The fragment carries the code; the page reads it,
+spends it on `POST /api/session/redeem`, and clears it from the address bar. The cookie that comes
+back is HttpOnly, SameSite=Strict, in memory only, and 12 hours, and the server accepts it only for a
+request that also carries this server's own Origin or Referer. The fragment is never sent to the
+server, so the code cannot leak through a log or a Referer, and the key itself never reaches the page.
+Without a session the page says so and how to get a new link. A code is one use and five minutes, so a
+link works once and only in that window; a reload or a second tab keeps the 12 hour cookie and needs no
+new link, and a code that is spent or expired means restarting the server prints a fresh one. At most 20
+sessions are live at once.
+
+MCP over stdio takes no key: it has no network surface.
+
+Each repository holds one key at `local-keys/service.key`, created by its own script:
+
+```bash
+python scripts/generate_service_key.py            # create when missing (43+ characters, mode 0600)
+python scripts/generate_service_key.py --check    # present/missing and permissions; never prints the key
+python scripts/generate_service_key.py --rotate   # replace it (clients must restart)
+python scripts/generate_service_key.py --copy-from ../OtherRepo/local-keys/service.key
+```
+
+The script is standard library only and is the same file in the three GUI repositories. It refuses to
+write unless `.gitignore` already names `/local-keys/` and git agrees, so a key cannot be committed by
+accident. The key is never printed or logged.
+
+Lookup order for the running services: the environment variable `GUI_SERVICE_KEY`, then the file named
+by `GUI_SERVICE_KEY_FILE`, then this repository's own `local-keys/service.key`; a server with no key
+creates its own file at start, and does not start without one.
+
+Limits, stated plainly: the key lives in your home directory, so any program running as the same user
+can read it. It protects the API from other people on the network, not from other processes you run.
+
+
 ## REST API
 
 OSScreenObserver exposes a full REST API on port `5001` (configurable). Most `/api/*` endpoints return JSON; `/api/metrics` returns `text/plain` (Prometheus format) and `/` returns HTML.
@@ -18,9 +66,9 @@ OSScreenObserver exposes a full REST API on port `5001` (configurable). Most `/a
 > ### Security & Network Bind Defaults
 >
 > **The default bind host is `127.0.0.1` (loopback-only) on port `5001`.**
-> The REST API has **no authentication** — any client that can reach the port can call every endpoint, including `/api/action`, which can click, type, and otherwise control the host desktop. Binding to loopback by default means only processes on the same machine can reach it.
+> Every route takes the [service key](#service-key) except `GET /api/healthz`, so a client must hold the key as well as reach the port. `/api/action` can click, type and otherwise control the host desktop, and the browser checks refuse a cross-site request even with the right key. Binding to loopback by default still means only processes on the same machine can reach it at all.
 >
-> **Opt-in network exposure (Docker, isolated test VMs):** pass the bind host explicitly on the command line or in config — this is the deliberate opt-in path, and startup prints a prominent warning whenever the bind is non-loopback ("unauthenticated action API exposed to the network"):
+> **Opt-in network exposure (Docker, isolated test VMs):** pass the bind host explicitly on the command line or in config — this is the deliberate opt-in path, and startup prints a prominent warning whenever the bind is non-loopback ("action API exposed to the network"):
 >
 > ```bash
 > # Explicit opt-in — e.g. inside a container whose port is published
@@ -82,18 +130,23 @@ curl http://127.0.0.1:5001/api/healthz
 
 ### Example workflow
 
+Every call but `/api/healthz` takes the key as `X-Service-Key`:
+
 ```bash
+KEY=$(cat local-keys/service.key)
+
 # 1. List windows
-curl http://127.0.0.1:5001/api/windows
+curl -H "X-Service-Key: $KEY" http://127.0.0.1:5001/api/windows
 
 # 2. Get combined description of focused window (all available sources)
-curl http://127.0.0.1:5001/api/description
+curl -H "X-Service-Key: $KEY" http://127.0.0.1:5001/api/description
 
 # 3. Get element tree for precise coordinates
-curl http://127.0.0.1:5001/api/structure
+curl -H "X-Service-Key: $KEY" http://127.0.0.1:5001/api/structure
 
 # 4. Click a button at coordinates
 curl -X POST http://127.0.0.1:5001/api/action \
+  -H "X-Service-Key: $KEY" \
   -H "Content-Type: application/json" \
   -d '{"action": "click_at", "x": 480, "y": 300}'
 ```
@@ -534,7 +587,7 @@ The following shows the built-in defaults (when no `config.json` is provided).
 ```jsonc
 {
   "web_ui": {
-    "host":  "127.0.0.1",    // bind address; loopback-only by default — set "0.0.0.0" (or use --host) to opt in to network exposure (unauthenticated!)
+    "host":  "127.0.0.1",    // bind address; loopback-only by default — set "0.0.0.0" (or use --host) to opt in to network exposure (the service key is still required)
     "port":  5001,           // HTTP port
     "debug": false,
     "cors_origins": []       // CORS allowlist; [] = no CORS headers (same-origin only), ["*"] = permissive (isolated test rigs only)

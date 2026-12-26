@@ -32,10 +32,12 @@ def register_routes(
     describer: DescriptionGenerator,
     config:    dict,
     ctx:       _tools.ToolContext,
+    server_key: bytes = b"",
 ) -> None:
     """Define all routes on *app*, closing over the shared
     observer/renderer/describer instances (moved verbatim out of
-    create_web_app)."""
+    create_web_app).  *server_key* is the key the gate compares against, and the
+    one /api/healthz asks about."""
     def _tool_response(name: str, args: dict):
         result = _tools.dispatch(ctx, name, args)
         if not result.get("ok", True):
@@ -62,21 +64,47 @@ def register_routes(
 
     # ── API helpers ───────────────────────────────────────────────────────────
 
-    def _window_from_args():
-        """Resolve window_uid, window_index, or window_title → (WindowInfo, hwnd, windows).
+    def _window_error(status: int, message: str):
+        return jsonify({"ok": False, "success": False, "error": message}), status
+
+    def _window_from_args(required: bool = True):
+        """Resolve window_uid, window_index, or window_title → (info, hwnd, windows, error).
 
         Priority: window_uid > window_index > window_title (substring match).
+
+        Two failures are told apart, so a caller can tell a missing argument from
+        a window that is not there:
+
+        * no argument at all is 400 "window_uid or window_index is required";
+        * an argument naming a window that does not resolve is 404, with how many
+          windows there are.
+
+        A bare X display has no window manager, so ``_NET_CLIENT_LIST`` is absent
+        and the list is empty: the second case, not the first, is the honest answer.
+        A caller that works without a window (a full-screen capture, a sketch of
+        the whole desktop) passes ``required=False`` and gets ``info=None``.
         """
         windows = observer.list_windows()
+        args = request.args
         res = observer.resolve_window(
             windows,
-            window_uid=request.args.get("window_uid"),
-            window_index=int(request.args["window_index"]) if "window_index" in request.args else None,
-            window_title=request.args.get("window_title"),
+            window_uid=args.get("window_uid"),
+            window_index=int(args["window_index"]) if "window_index" in args else None,
+            window_title=args.get("window_title"),
         )
-        info = res.info
-        hwnd = info.handle if info else None
-        return info, hwnd, windows
+        if res.info is not None:
+            return res.info, res.info.handle, windows, None
+
+        if not (args.get("window_uid") or "window_index" in args or args.get("window_title")):
+            if not required:
+                return None, None, windows, None
+            return None, None, windows, _window_error(
+                400, "window_uid or window_index is required")
+        asked = args.get("window_uid") or args.get("window_title") or res.requested_uid
+        if asked is None:
+            asked = f"index {args['window_index']}"
+        return None, None, windows, _window_error(
+            404, f"no window with {asked} ({len(windows)} windows)")
 
     # ── /api/windows ──────────────────────────────────────────────────────────
 
@@ -122,7 +150,9 @@ def register_routes(
     @app.route("/api/sketch")
     def api_sketch():
         try:
-            info, hwnd, _ = _window_from_args()
+            info, hwnd, _, werr = _window_from_args(required=False)
+            if werr is not None:
+                return werr
             tree = observer.get_element_tree(hwnd)
             if tree is None:
                 return jsonify({"error": "Could not retrieve element tree"}), 500
@@ -168,7 +198,9 @@ def register_routes(
     @app.route("/api/screenshot")
     def api_screenshot():
         try:
-            info, hwnd, _ = _window_from_args()
+            info, hwnd, _, werr = _window_from_args(required=False)
+            if werr is not None:
+                return werr
             shot = observer.get_screenshot(hwnd)
             if shot is None:
                 return jsonify({"error": "Screenshot capture failed"}), 500
@@ -189,7 +221,9 @@ def register_routes(
     def api_full_screenshot():
         """All-monitor screenshot + optional ASCII sketch in one call."""
         try:
-            info, hwnd, _ = _window_from_args()
+            info, hwnd, _, werr = _window_from_args(required=False)
+            if werr is not None:
+                return werr
             # Always capture the full virtual desktop (all monitors combined)
             shot = observer.get_full_display_screenshot()
             if shot is None:
@@ -267,7 +301,9 @@ def register_routes(
     def api_visible_areas():
         """Visible (non-occluded, on-screen) bounding boxes for a window."""
         try:
-            info, hwnd, windows = _window_from_args()
+            info, hwnd, windows, werr = _window_from_args()
+            if werr is not None:
+                return werr
             if hwnd is None:
                 return jsonify({"error": "window_uid or window_index is required"}), 400
             areas = observer.get_visible_areas(hwnd, windows)
@@ -286,7 +322,9 @@ def register_routes(
     def api_bring_to_foreground():
         """Click the title bar of a window to bring it to the foreground."""
         try:
-            info, hwnd, windows = _window_from_args()
+            info, hwnd, windows, werr = _window_from_args()
+            if werr is not None:
+                return werr
             if hwnd is None:
                 return jsonify({"success": False,
                                 "error": "window_uid or window_index is required"}), 400
@@ -317,8 +355,16 @@ def register_routes(
             return _tool_response("press_key", {"keys": body.get("value", "")})
         if action == "scroll":
             return _tool_response("scroll", body)
+        # The element verbs have their own endpoints; /api/action accepts the
+        # same names so one surface covers them, and each goes through
+        # _tool_response exactly as the dedicated route does.
+        element_tools = ("click_element", "focus_element", "set_value",
+                         "invoke_element", "select_option")
+        if action in element_tools:
+            return _tool_response(action, body)
+        known = ", ".join(("click_at", "type", "key", "scroll") + element_tools)
         return jsonify({"success": False, "ok": False,
-                        "error": f"Unknown action: {action}"}), 400
+                        "error": f"Unknown action: {action}. Known actions: {known}"}), 400
 
     # ── P1: identity, capabilities, element-targeted actions ─────────────────
 
@@ -502,52 +548,10 @@ def register_routes(
     @app.route("/api/metrics")
     def api_metrics():
         from session import get_session
-        s = get_session()
-        tc = s.tree_cache.counters()
-        lines = [
-            "# HELP oso_step_count Total tool calls processed",
-            "# TYPE oso_step_count counter",
-            f"oso_step_count {s.steps.count}",
-            "# HELP oso_uptime_seconds Process uptime",
-            "# TYPE oso_uptime_seconds gauge",
-            f"oso_uptime_seconds {int(s.steps.uptime_s)}",
-            # ── Tree-cache effectiveness (P2) ─────────────────────────────
-            "# HELP oso_tree_cache_hits_total Tree-cache lookups served "
-            "from a fresh cached capture",
-            "# TYPE oso_tree_cache_hits_total counter",
-            f"oso_tree_cache_hits_total {tc['hits']}",
-            "# HELP oso_tree_cache_misses_total Tree-cache lookups that "
-            "required a fresh accessibility-tree walk",
-            "# TYPE oso_tree_cache_misses_total counter",
-            f"oso_tree_cache_misses_total {tc['misses']}",
-            "# HELP oso_tree_cache_entries Windows currently cached",
-            "# TYPE oso_tree_cache_entries gauge",
-            f"oso_tree_cache_entries {tc['entries']}",
-            # ── Capture-latency summary (P2) ──────────────────────────────
-            "# HELP oso_tree_capture_ms Accessibility-tree capture latency "
-            "summary (milliseconds)",
-            "# TYPE oso_tree_capture_ms summary",
-            f"oso_tree_capture_ms_sum {tc['capture_ms_total']}",
-            f"oso_tree_capture_ms_count {tc['capture_count']}",
-            "# HELP oso_tree_capture_ms_max Slowest tree capture this "
-            "session (milliseconds)",
-            "# TYPE oso_tree_capture_ms_max gauge",
-            f"oso_tree_capture_ms_max {tc['capture_ms_max']}",
-        ]
-        if s.budgets is not None:
-            st = s.budgets.status()
-            lines += [
-                "# TYPE oso_actions_used counter",
-                f"oso_actions_used {st['actions']['used']}",
-                "# TYPE oso_screenshots_used counter",
-                f"oso_screenshots_used {st['screenshots']['used']}",
-            ]
-        if s.active_trace is not None:
-            lines.append("oso_active_trace 1")
-        else:
-            lines.append("oso_active_trace 0")
-        body = "\n".join(lines) + "\n"
-        return body, 200, {"Content-Type": "text/plain; version=0.0.4"}
+
+        from web_inspector.metrics import render_metrics
+        return (render_metrics(get_session()), 200,
+                {"Content-Type": "text/plain; version=0.0.4"})
 
     # ── Generic tool console ────────────────────────────────────────────────
 
@@ -564,35 +568,18 @@ def register_routes(
             args = _merge_query()
         return _tool_response(name, args)
 
-    # /api/healthz must stay cheap enough to poll: the OCR diagnostic
-    # spawns a `tesseract --version` subprocess, so it is computed once
-    # per process and reused (binary availability doesn't change mid-run).
-    _healthz_ocr_cache: dict = {}
-
+    # /api/healthz is the one open route; its detail body needs the key.
     @app.route("/api/healthz")
     def api_healthz():
+        import service_key
+
+        from web_inspector.metrics import render_healthz
+        if not service_key.key_matches(
+                request.headers.get(service_key.HEADER, "").encode(),
+                server_key):
+            return jsonify({"ok": True, "auth": "required"})
         from session import get_session
-        s = get_session()
-        out = {
-            "ok": True,
-            "uptime_s": int(s.steps.uptime_s),
-            "step_count": s.steps.count,
-            "adapter": type(observer._adapter).__name__,
-            "version": (config.get("mcp", {}) or {}).get("version", "0.2.0"),
-            # P2 telemetry: cache effectiveness + capture-latency summary.
-            "tree_cache": s.tree_cache.counters(),
-        }
-        # Surface common misconfigurations.
-        try:
-            from main import config_load_status
-            out.update(config_load_status())
-        except Exception as e:
-            logger.debug(f"healthz: config_load_status unavailable: {e}")
-        try:
-            if "ocr" not in _healthz_ocr_cache:
-                from ocr_util import diagnose as _ocr_diag
-                _healthz_ocr_cache["ocr"] = _ocr_diag(config)
-            out["ocr"] = _healthz_ocr_cache["ocr"]
-        except Exception as e:
-            logger.debug(f"healthz: OCR diagnose failed: {e}")
-        return jsonify(out)
+        return jsonify(render_healthz(
+            get_session(), adapter_name=type(observer._adapter).__name__,
+            version=(config.get("mcp", {}) or {}).get("version", "0.2.0"),
+            config=config))
