@@ -37,11 +37,12 @@ def xdisplay(tmp_path):
         pytest.skip("Xvfb not installed")
     auth = tmp_path / "xauth"
     auth.write_bytes(b"")
-    env = {**os.environ, "DISPLAY": ":99", "XAUTHORITY": str(auth)}
-    proc = subprocess.Popen([_XVFB, ":99", "-screen", "0", "1280x1024x24"],
+    # Xvfb wants a display number, not the ":99" form an env var usually has.
+    env = {**os.environ, "DISPLAY": "99", "XAUTHORITY": str(auth)}
+    proc = subprocess.Popen([_XVFB, "99", "-screen", "0", "1280x1024x24"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env=env)
-    os.environ["DISPLAY"] = ":99"
+    os.environ["DISPLAY"] = "99"
     os.environ["XAUTHORITY"] = str(auth)
     time.sleep(2)
     try:
@@ -62,20 +63,25 @@ def _pointer(env):
     return int(vals["x"]), int(vals["y"])
 
 
-def test_a_bare_xvfb_lists_no_windows(xdisplay):
+    return int(vals["x"]), int(vals["y"])
+
+
+def test_a_bare_xvfb_lists_no_windows(xdisplay, monkeypatch):
     from observer import ScreenObserver
 
+    monkeypatch.setenv("DISPLAY", "99")
     obs = ScreenObserver({"mock": False, "platform": "Linux"})
     assert type(obs._adapter).__name__ == "LinuxAdapter"
     assert obs.list_windows() == []
 
 
-def test_a_bare_xvfb_answers_the_404_branch_not_the_400_one(xdisplay):
+def test_a_bare_xvfb_answers_the_404_branch_not_the_400_one(xdisplay, monkeypatch):
     """No window manager means 0 windows; an index that is not there is the
     honest answer, with the real count."""
     from observer import ScreenObserver
     import tools.actions as actions
 
+    monkeypatch.setenv("DISPLAY", "99")
     obs = ScreenObserver({"mock": False, "platform": "Linux"})
     ctx = type("Ctx", (), {"observer": obs, "config": {}})()
     out = actions.bring_to_foreground(ctx, {"window_index": 0})
