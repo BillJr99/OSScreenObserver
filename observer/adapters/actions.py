@@ -118,7 +118,7 @@ def scroll(pyautogui, value: Dict[str, Any]) -> Dict[str, Any]:
     y = _optional_int(value.get("y"), "y")
     if isinstance(y, dict):
         return y
-    if x is not None and not _inside(_point(pyautogui), x, y):
+    if x is not None and y is not None and not _inside(_point(pyautogui), x, y):
         return _action_error(Code.BAD_REQUEST,
                              f"scroll at ({x}, {y}) is outside the screen")
     pyautogui.scroll(clicks, x=x, y=y)

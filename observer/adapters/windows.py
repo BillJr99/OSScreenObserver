@@ -608,7 +608,7 @@ class WindowsAdapter:
                     buf = io.BytesIO()
                     img.save(buf, "PNG")
                     return buf.getvalue()
-            except Exception as e2:
+            except Exception:
                 return None
 
     # The actions this adapter can perform.  get_capabilities publishes it so a

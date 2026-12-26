@@ -79,7 +79,7 @@ def session_accepted(value: Optional[str]) -> bool:
     return True
 
 
-def set_session_cookie(response) -> None:
+def set_session_cookie(response):
     """Hand the browser its session cookie (HttpOnly, SameSite=Strict, 12 h)."""
     from flask import make_response
 
@@ -125,7 +125,6 @@ def install(app: Flask, config: dict, server_key: bytes) -> None:
     allowed_hosts = [str(h).strip().lower()
                      for h in ((config.get("web_ui") or {}).get("allowed_hosts") or [])]
     cors = [str(o) for o in ((config.get("web_ui") or {}).get("cors_origins") or [])]
-    own_host = ""
 
     def _host_ok(host: str) -> bool:
         """A loopback name, or one the config names.  No Host at all is passed to
