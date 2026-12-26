@@ -28,6 +28,36 @@ if str(ROOT) not in sys.path:
 
 from observer.adapters import actions as a  # noqa: E402
 
+#: A three-monitor desktop as mss reports it: index 0 is the union, then each
+#: monitor.  The bounds check reads the union, so this is the shape it must see.
+MSS_MONITORS = [
+    {"left": -1280, "top": 0, "width": 4480, "height": 1080},
+    {"left": 0, "top": 0, "width": 1920, "height": 1080},
+    {"left": 1920, "top": 0, "width": 1280, "height": 1024},
+    {"left": -1280, "top": 0, "width": 1280, "height": 1024},
+]
+
+
+class _FakeMSS:
+    """The mss stand-in the bounds check reads.  ``monitors[0]`` is the union."""
+
+    def __init__(self, monitors=None):
+        self.monitors = MSS_MONITORS if monitors is None else monitors
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.fixture()
+def desktop(monkeypatch):
+    """Every bounds check in this file reads the union through this stand-in."""
+    monkeypatch.setattr(a, "_mss", lambda: _FakeMSS, raising=False)
+    return _FakeMSS
+
+
 ADAPTER_MODULES = [
     "observer/adapters/linux.py",
     "observer/adapters/macos.py",
@@ -67,14 +97,14 @@ class _Fake:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("point", [(2500, 300), (-400, 300), (1920, 0), (0, 0)])
-def test_a_point_on_any_monitor_is_not_refused(point):
+def test_a_point_on_any_monitor_is_not_refused(point, desktop):
     py = _Fake()
     out = a.click_at(py, {"x": point[0], "y": point[1]})
     assert out["success"] is True, out
     assert py.did, "the click happened"
 
 
-def test_a_point_outside_every_monitor_is_refused():
+def test_a_point_outside_every_monitor_is_refused(desktop):
     py = _Fake()
     out = a.click_at(py, {"x": 99999, "y": 300})
     assert out["success"] is False
@@ -82,13 +112,13 @@ def test_a_point_outside_every_monitor_is_refused():
     assert not py.did
 
 
-def test_scroll_bounds_use_the_union_too():
+def test_scroll_bounds_use_the_union_too(desktop):
     py = _Fake()
     assert a.scroll(py, {"clicks": 3, "x": 2500, "y": 300})["success"] is True
     assert a.scroll(py, {"clicks": 3, "x": 99999, "y": 300})["success"] is False
 
 
-def test_an_adapter_that_cannot_report_monitors_is_not_refused():
+def test_an_adapter_that_cannot_report_monitors_is_not_refused(desktop):
     """No monitor information at all: the honest answer is to act, not to refuse."""
 
     class _NoMonitors:

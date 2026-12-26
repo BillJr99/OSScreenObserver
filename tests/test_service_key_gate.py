@@ -81,7 +81,7 @@ def test_every_route_needs_the_key(app_and_key):
     for rule, method in _routes(app):
         # The public ones: the inspector page (the browser has no key) and the
         # one route that spends a printed sign-in code.
-        if rule in ("/", "/index.html") or rule.startswith("/static/"):
+        if rule == "/":
             continue
         if rule == "/api/healthz":
             continue

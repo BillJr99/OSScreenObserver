@@ -293,8 +293,10 @@ def bring_to_foreground(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any
     windows, res = _resolve_window(ctx, args)
     info = res.info
     if info is None:
-        if not (args.get("window_uid") or args.get("window_index")
-                or args.get("window_title")):
+        # A membership test, not a truth test: window_index 0 is a real request
+        # and must reach the "no such window" answer, not "is required".
+        if (args.get("window_uid") is None and "window_index" not in args
+                and args.get("window_title") is None):
             return error_dict(Code.BAD_REQUEST,
                               "window_uid or window_index is required",
                               step_id=step_id)

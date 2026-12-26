@@ -54,7 +54,7 @@ import traceback
 # ─────────────────────────────────────────────────────────────────────────────
 
 _DEFAULT_CONFIG = {
-    # Loopback by default: the HTTP API is unauthenticated, so it must not
+    # Loopback by default: every route takes the service key, so it must not
     # be reachable from the network unless the operator explicitly opts in
     # via --host / web_ui.host (e.g. 0.0.0.0 for Docker deployments).
     "web_ui":  {"host": "127.0.0.1", "port": 5001, "debug": False,
@@ -402,7 +402,7 @@ def main() -> None:
         if warning:
             print(warning, file=sys.stderr)
             logger.warning(
-                "[main] unauthenticated action API exposed to the network "
+                "[main] action API exposed to the network (key still required) "
                 f"(web_ui.host={host!r}); this is an explicit opt-in — see "
                 "README 'Security & Network Bind Defaults'"
             )
@@ -421,8 +421,12 @@ def main() -> None:
         flask_thread = threading.Thread(target=_run_flask, daemon=True, name="web-inspector")
         flask_thread.start()
 
-        print(f"[screen_observer] Web inspector → http://{host}:{port}", file=sys.stderr)
-        logger.info(f"[main] Web inspector running at http://{host}:{port}")
+        # The one-time sign-in link for the bundled page, on stderr: stdout is
+        # the MCP channel, and the link is a secret that does not belong in a log.
+        from web_inspector.auth import startup_signin_notice
+        bind = str(host).strip("[]")
+        hostpart = "localhost" if bind in ("127.0.0.1", "::1", "0.0.0.0") else bind
+        startup_signin_notice(f"http://{hostpart}:{port}/")
 
         if args.mode == "inspect":
             # In inspect-only mode the Flask thread is all there is; join it

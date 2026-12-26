@@ -16,6 +16,13 @@ from errors import Code
 VALID_BUTTONS = ("left", "right", "middle")
 
 
+def _mss():
+    """The mss module, behind a function so a test can stand in for it."""
+    import mss
+
+    return mss
+
+
 def _action_error(code: str, message: str) -> Dict[str, Any]:
     """An adapter refusal in the same shape errors.error_dict gives a tool."""
     return {
@@ -31,32 +38,27 @@ def _action_error(code: str, message: str) -> Dict[str, Any]:
     }
 
 
-def _point(pyautogui) -> Optional[tuple]:
+
+def _desktop_box(pyautogui=None) -> Optional[tuple]:
     """The whole desktop as a (left, top, right, bottom) box, or None.
 
     ``pyautogui.size()`` is the primary monitor only, so a point on a second
-    monitor would look outside it.  The union of every monitor is the real
-    desktop; when the platform cannot report one, None means "do not refuse".
+    monitor would look outside it, and pyautogui has no ``monitors()`` at all.
+    ``mss`` reports every monitor (index 0 is the union), so the union is read
+    from there; when mss cannot answer, None means "do not refuse".
     """
-    monitors = None
-    for name in ("monitors", "getMonitors"):
-        fn = getattr(pyautogui, name, None)
-        if callable(fn):
-            try:
-                monitors = fn()
-            except Exception:
-                monitors = None
-            if monitors:
-                break
-            monitors = None
-    if not monitors:
-        return None
     try:
-        left = min(int(m[0]) for m in monitors)
-        top = min(int(m[1]) for m in monitors)
-        right = max(int(m[0]) + int(m[2]) for m in monitors)
-        bottom = max(int(m[1]) + int(m[3]) for m in monitors)
-    except (TypeError, ValueError, IndexError, KeyError):
+        module = _mss()
+        # A module answers ``.MSS()``; a stand-in passed by a test is itself the
+        # context manager.
+        source = module.MSS if hasattr(module, "MSS") else module
+        with source() as sct:
+            union = sct.monitors[0]
+            left = int(union["left"])
+            top = int(union["top"])
+            right = left + int(union["width"])
+            bottom = top + int(union["height"])
+    except Exception:
         return None
     return left, top, right, bottom
 
@@ -86,7 +88,7 @@ def click_at(pyautogui, value: Dict[str, Any]) -> Dict[str, Any]:
     if button not in VALID_BUTTONS:
         return _action_error(Code.BAD_REQUEST,
                              f"button must be one of {', '.join(VALID_BUTTONS)}")
-    if not _inside(_point(pyautogui), x, y):
+    if not _inside(_desktop_box(pyautogui), x, y):
         return _action_error(Code.BAD_REQUEST,
                              f"click at ({x}, {y}) is outside the screen")
     pyautogui.click(x, y, button=button, clicks=2 if value.get("double") else 1)
@@ -118,7 +120,7 @@ def scroll(pyautogui, value: Dict[str, Any]) -> Dict[str, Any]:
     y = _optional_int(value.get("y"), "y")
     if isinstance(y, dict):
         return y
-    if x is not None and y is not None and not _inside(_point(pyautogui), x, y):
+    if x is not None and y is not None and not _inside(_desktop_box(pyautogui), x, y):
         return _action_error(Code.BAD_REQUEST,
                              f"scroll at ({x}, {y}) is outside the screen")
     pyautogui.scroll(clicks, x=x, y=y)

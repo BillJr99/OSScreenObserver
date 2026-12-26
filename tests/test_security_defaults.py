@@ -1,8 +1,8 @@
 """[P2] Secure-defaults tests: loopback bind default, opt-in remote bind,
 and config-driven CORS behavior.
 
-The HTTP API is unauthenticated by design (no auth is added — binding
-policy is the security control):
+The HTTP API takes the service key on every route (see test_service_key_gate);
+these tests are about the bind policy around it:
   - built-in default bind must be loopback (127.0.0.1);
   - --host / web_ui.host remain the explicit opt-in path to 0.0.0.0;
   - non-loopback binds must produce a prominent startup warning;

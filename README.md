@@ -24,11 +24,15 @@ even with the right key: `Host` must be a loopback name or one in `web_ui.allowe
 must be this server's own origin or in `web_ui.cors_origins`, and `Sec-Fetch-Site: cross-site` is
 refused.
 
-The bundled inspector page cannot send a header, so it signs in with a one-time code: startup prints a
-URL whose fragment carries the code (`http://127.0.0.1:5001/#code=…`), the page spends it on
-`POST /api/session/redeem`, and the cookie that comes back is HttpOnly, SameSite=Strict, in memory
-only, and 12 hours. The fragment is never sent to the server, so the code cannot leak through a log or
-a Referer, and the key itself never reaches the page.
+The bundled inspector page cannot send a header, so it signs in with a one-time code. Startup prints a
+link on stderr (`[screen_observer] Open the inspector: http://127.0.0.1:5001/#…`), never on stdout,
+which is the MCP channel, and never into a log file. The fragment carries the code; the page reads it,
+spends it on `POST /api/session/redeem`, and clears it from the address bar. The cookie that comes
+back is HttpOnly, SameSite=Strict, in memory only, and 12 hours, and the server accepts it only for a
+request that also carries this server's own Origin or Referer. The fragment is never sent to the
+server, so the code cannot leak through a log or a Referer, and the key itself never reaches the page.
+Without a session the page says so and how to get a new link. A code is one use and five minutes, and at
+most 20 sessions are live at once.
 
 MCP over stdio takes no key: it has no network surface.
 
@@ -124,18 +128,23 @@ curl http://127.0.0.1:5001/api/healthz
 
 ### Example workflow
 
+Every call but `/api/healthz` takes the key as `X-Service-Key`:
+
 ```bash
+KEY=$(cat local-keys/service.key)
+
 # 1. List windows
-curl http://127.0.0.1:5001/api/windows
+curl -H "X-Service-Key: $KEY" http://127.0.0.1:5001/api/windows
 
 # 2. Get combined description of focused window (all available sources)
-curl http://127.0.0.1:5001/api/description
+curl -H "X-Service-Key: $KEY" http://127.0.0.1:5001/api/description
 
 # 3. Get element tree for precise coordinates
-curl http://127.0.0.1:5001/api/structure
+curl -H "X-Service-Key: $KEY" http://127.0.0.1:5001/api/structure
 
 # 4. Click a button at coordinates
 curl -X POST http://127.0.0.1:5001/api/action \
+  -H "X-Service-Key: $KEY" \
   -H "Content-Type: application/json" \
   -d '{"action": "click_at", "x": 480, "y": 300}'
 ```
@@ -576,7 +585,7 @@ The following shows the built-in defaults (when no `config.json` is provided).
 ```jsonc
 {
   "web_ui": {
-    "host":  "127.0.0.1",    // bind address; loopback-only by default — set "0.0.0.0" (or use --host) to opt in to network exposure (unauthenticated!)
+    "host":  "127.0.0.1",    // bind address; loopback-only by default — set "0.0.0.0" (or use --host) to opt in to network exposure (the service key is still required)
     "port":  5001,           // HTTP port
     "debug": false,
     "cors_origins": []       // CORS allowlist; [] = no CORS headers (same-origin only), ["*"] = permissive (isolated test rigs only)

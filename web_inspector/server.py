@@ -43,7 +43,7 @@ def create_web_app(
     # keeps working.  Operators can list explicit origins, or ["*"] for
     # Docker/testing scenarios where cross-origin dashboards need access.
     # Never enable "*" together with a non-loopback bind outside an isolated
-    # environment: /api/action is unauthenticated and destructive.
+    # environment: /api/action is destructive and the key is the only gate.
     cors_origins = list((config.get("web_ui") or {}).get("cors_origins") or [])
     if cors_origins:
         CORS(app, origins=cors_origins)

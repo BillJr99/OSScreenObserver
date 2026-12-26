@@ -18,13 +18,18 @@ URL fragment (which a browser does not send to the server), the page spends it o
 ``POST /api/session/redeem``, and the cookie that comes back is HttpOnly,
 SameSite=Strict, in memory only.  The key itself never reaches the page.
 
+``signin_link`` mints the code and ``startup_signin_notice`` prints the link on
+stderr (stdout is the MCP channel).  The page is the only thing that spends it.
+
 The key is never put in a response, a log line or a URL.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import secrets
+import sys
 import time
 from typing import Dict, Optional
 
@@ -34,17 +39,19 @@ import service_key
 
 logger = logging.getLogger(__name__)
 
-#: Paths that never need the key.  There is deliberately no code route here: a
-#: one-time code is spent by the redeem route, which is public because the page
-#: has no session yet.  ``/api/test/session-code`` is the one exception, because a
-#: browser cannot read the printed line; it mints nothing unless OSO_TEST_MODE=1.
+#: Paths that never need the key: the open health probe and the route that spends
+#: a printed sign-in code.  The page itself is served at "/" and needs no key, but
+#: every other route does, so a new endpoint cannot quietly skip the gate.
 PUBLIC_PATHS = frozenset({"/api/healthz", "/api/session/redeem"})
-ROOT_PATHS = frozenset({"/", "/index.html"})
+ROOT_PATHS = frozenset({"/"})
 
 SESSION_COOKIE = service_key.COOKIE_NAME
 SESSION_TTL_S = service_key.COOKIE_TTL_S
+#: At most this many live sessions; the oldest is dropped first.  A restart
+#: prints a new link, so the table cannot be allowed to grow without bound.
+MAX_SESSIONS = 20
 
-#: value -> monotonic deadline.  Issued by the redeem route only, in memory.
+#: value -> monotonic deadline.  Stored by the redeem route only, in memory.
 _sessions: Dict[str, float] = {}
 #: one-time code -> deadline.  Printed at start, spent once, five minutes.
 _pending_codes: Dict[str, float] = {}
@@ -79,12 +86,29 @@ def session_accepted(value: Optional[str]) -> bool:
     return True
 
 
-def set_session_cookie(response):
-    """Hand the browser its session cookie (HttpOnly, SameSite=Strict, 12 h)."""
+def store_session(value: str) -> None:
+    """Remember *value* as a live session, dropping the oldest past the cap."""
+    now = time.monotonic()
+    for stale in [v for v, at in _sessions.items() if now > at]:
+        _sessions.pop(stale, None)
+    while len(_sessions) >= MAX_SESSIONS:
+        oldest = min(_sessions, key=lambda v: _sessions[v])
+        _sessions.pop(oldest, None)
+    _sessions[value] = now + SESSION_TTL_S
+
+
+def set_session_cookie(response, value: Optional[str] = None):
+    """Hand the browser its session cookie (HttpOnly, SameSite=Strict, 12 h).
+
+    The value is stored as a live session, so the cookie is only accepted when
+    this server issued that exact value.
+    """
     from flask import make_response
 
     out = make_response(response)
-    out.set_cookie(SESSION_COOKIE, new_session_value(), httponly=True,
+    session = value if value is not None else new_session_value()
+    store_session(session)
+    out.set_cookie(SESSION_COOKIE, session, httponly=True,
                    samesite="Strict", max_age=SESSION_TTL_S)
     return out
 
@@ -110,13 +134,21 @@ def _prune_codes() -> None:
         _pending_codes.pop(code, None)
 
 
-def printed_signin_url(base_url: str) -> Optional[str]:
+def signin_link(base_url: str) -> str:
     """The one sign-in link the start-up path prints, with a fresh code.
 
     The fragment is never sent to the server, so the code cannot leak through a
     log or a Referer.
     """
     return f"{base_url.rstrip('/')}#{new_session_code()}"
+
+
+def startup_signin_notice(base_url: str) -> None:
+    """Print the sign-in link on stderr: stdout is the MCP channel, and the link
+    is a secret that belongs in a terminal, never in a log file."""
+    link = signin_link(base_url)
+    print(f"[screen_observer] Open the inspector: {link}", file=sys.stderr)
+    logger.info("[main] inspector sign-in link printed on stderr")
 
 
 def install(app: Flask, config: dict, server_key: bytes) -> None:
@@ -127,17 +159,27 @@ def install(app: Flask, config: dict, server_key: bytes) -> None:
     cors = [str(o) for o in ((config.get("web_ui") or {}).get("cors_origins") or [])]
 
     def _host_ok(host: str) -> bool:
-        """A loopback name, or one the config names.  No Host at all is passed to
-        the key: a test client and a healthcheck have no browser Host to trust."""
+        """A loopback name or address, or one the config names.  No Host at all is
+        passed to the key: a test client and a healthcheck have no browser Host to
+        trust.
+
+        The test is ``ipaddress``, not a string prefix: ``127.evil.example``
+        starts with ``127.`` and is not a loopback address.
+        """
         if not host:
             return True
         name = host.strip().lower()
         if name.startswith("["):
             name = name[1:].split("]", 1)[0]
-        elif ":" in name:
+        elif name.count(":") == 1:
             name = name.rsplit(":", 1)[0]
-        if name in ("localhost", "::1") or name.startswith("127."):
+        if name == "localhost":
             return True
+        try:
+            if ipaddress.ip_address(name).is_loopback:
+                return True
+        except ValueError:
+            pass
         return name in allowed_hosts
 
     def _own_origin() -> str:
@@ -164,10 +206,15 @@ def install(app: Flask, config: dict, server_key: bytes) -> None:
             value = request.headers.get(header)
             if not value:
                 continue
-            base = value.rsplit("/", 1)[0] if header == "referer" else value
+            base = _origin_of(value) if header == "referer" else value
             if own and base.lower() == own:
                 return True
         return False
+
+    def _origin_of(referer: str) -> str:
+        """``scheme://host[:port]`` from a Referer, whose last segment is a path."""
+        parts = referer.split("/", 3)
+        return "/".join(parts[:3]) if len(parts) >= 3 else referer
 
     def _cookie_accepted() -> bool:
         return _own_page() and session_accepted(request.cookies.get(SESSION_COOKIE))

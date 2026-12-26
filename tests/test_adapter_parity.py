@@ -242,9 +242,24 @@ def test_click_at_uses_the_button_and_double_flag():
     assert calls["click"] == (5, 6, "right", 2)
 
 
-def test_click_at_checks_the_bounds():
+def test_click_at_checks_the_bounds(monkeypatch):
     """Outside the union of every monitor: refused.  (-1, 0) is on the left
     monitor in the fake desktop, so it must be accepted instead."""
+    # The bounds come from mss, whose index 0 is the union of every monitor.
+    from observer.adapters import actions as _actions
+
+    class _MSS:
+        def __init__(self):
+            self.monitors = [{"left": -1280, "top": 0, "width": 4480,
+                              "height": 1080}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(_actions, "_mss", lambda: _MSS)
     with _patched_pyautogui(_FakePyautogui({})):
         on_left = _new("linux").perform_action("click_at", None, {"x": -1, "y": 0})
         off_screen = _new("linux").perform_action("click_at", None,
