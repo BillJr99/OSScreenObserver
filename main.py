@@ -1,5 +1,6 @@
 """
 main.py — Entry point for the OS Screen Observer.
+
 Usage
 ─────
   # Auto — the default. Detects the launch environment:
@@ -9,15 +10,20 @@ Usage
   #   • Non-TTY (Claude Desktop pipes us, CI, headless service) → runs as
   #     `both`, exposing MCP on stdio and the web inspector at :5001.
   python main.py
+
   # Force a specific mode (overrides the auto detection)
   python main.py --mode both
   python main.py --mode inspect
+
   # MCP stdio only (useful when launched by Claude Desktop)
   python main.py --mode mcp
+
   # Force mock adapter (no OS access required; safe in any environment)
   python main.py --mock
+
   # Custom config and port
   python main.py --config /path/to/config.json --port 5002
+
 Threading model
 ───────────────
   "both" mode:   Flask runs on a background daemon thread (port 5001).
@@ -25,11 +31,15 @@ Threading model
                  Both share the same ScreenObserver, ASCIIRenderer, and
                  DescriptionGenerator instances (the observer layer is
                  stateless between calls, so no locking is needed).
+
   "inspect" mode: Flask runs on the main thread; no MCP server.
+
   "mcp" mode:    MCP server runs on the main thread; no Flask server.
+
 ALL logging is directed to stderr so that the MCP framing on stdout is
 never polluted regardless of mode.
 """
+
 import argparse
 import json
 import logging
@@ -37,9 +47,12 @@ import os
 import sys
 import threading
 import traceback
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuration
 # ─────────────────────────────────────────────────────────────────────────────
+
 _DEFAULT_CONFIG = {
     # Loopback by default: the HTTP API is unauthenticated, so it must not
     # be reachable from the network unless the operator explicitly opts in
@@ -60,8 +73,12 @@ _DEFAULT_CONFIG = {
     "mock":    False,
     "platform": "auto",
 }
+
+
 _CONFIG_LOAD_ERROR: str = ""
 _CONFIG_PATH_USED: str = ""
+
+
 def _bootstrap_config_from_example(path: str) -> None:
     """When *path* does not exist, copy the bundled config.json.example
     sibling into place so first-run users get a working file they can
@@ -88,6 +105,8 @@ def _bootstrap_config_from_example(path: str) -> None:
     except Exception as e:
         print(f"[main:load_config] could not seed {path!r} from "
               f"{example!r}: {e}", file=sys.stderr)
+
+
 def load_config(path: str) -> dict:
     global _CONFIG_LOAD_ERROR, _CONFIG_PATH_USED
     _CONFIG_LOAD_ERROR = ""
@@ -134,14 +153,21 @@ def load_config(path: str) -> dict:
         print(f"[main:load_config] {e}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         return dict(_DEFAULT_CONFIG)
+
+
 def config_load_status() -> dict:
     """Reported by /api/healthz so misconfigurations are obvious."""
     return {"config_path": _CONFIG_PATH_USED,
             "config_error": _CONFIG_LOAD_ERROR or None}
+
+
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
 def bind_warning(host: str) -> "str | None":
     """Return a prominent warning banner when *host* exposes the HTTP API
     beyond loopback, or None for loopback binds.
+
     Every route takes the service key (README "Service key"), so this is not an
     unauthenticated surface; a non-loopback bind is still an explicit operator
     opt-in (Docker, isolated test VMs) and deserves a loud notice.
@@ -159,6 +185,8 @@ def bind_warning(host: str) -> "str | None":
         "║  behind a firewall or authenticating reverse proxy.                  ║\n"
         "╚══════════════════════════════════════════════════════════════════════╝"
     )
+
+
 def setup_logging(config: dict) -> None:
     level_name = config.get("logging", {}).get("level", "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
@@ -168,9 +196,12 @@ def setup_logging(config: dict) -> None:
         datefmt = "%H:%M:%S",
         stream  = sys.stderr,   # ← critical: never pollute MCP stdout
     )
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Argument parsing
 # ─────────────────────────────────────────────────────────────────────────────
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog        = "screen_observer",
@@ -212,12 +243,16 @@ examples:
     p.add_argument("--actions-per-minute", type=int,
                    help="Sliding-window actions per minute limit")
     return p
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Main
 # ─────────────────────────────────────────────────────────────────────────────
+
 def main() -> None:
     args   = build_parser().parse_args()
     config = load_config(args.config)
+
     # Command-line overrides
     if args.mock:
         config["mock"] = True
@@ -225,8 +260,10 @@ def main() -> None:
         config["web_ui"]["port"] = args.port
     if args.host:
         config["web_ui"]["host"] = args.host
+
     setup_logging(config)
     logger = logging.getLogger("main")
+
     # ── Auto-mode resolution ────────────────────────────────────────────────
     # The legacy three modes (mcp/inspect/both) each have a failure mode if
     # run in the wrong environment:
@@ -254,6 +291,7 @@ def main() -> None:
                   "(no TTY; assuming an MCP client is on stdio; "
                   "interactive VLM setup will be skipped)",
                   file=sys.stderr)
+
     # ── VLM model setup ──────────────────────────────────────────────────────
     # In `inspect` mode stdin is free, so we can prompt the operator to pick
     # a model and persist the choice. In `mcp`/`both` mode stdin is owned by
@@ -267,6 +305,7 @@ def main() -> None:
         )
     except Exception as e:
         logger.warning(f"[main] VLM setup skipped: {e}")
+
     # ── Ollama model pull ────────────────────────────────────────────────────
     # Only runs in inspect mode (where stdin is a TTY). Asks once how the
     # Ollama CLI should be invoked (native, Docker, custom), then checks
@@ -280,6 +319,7 @@ def main() -> None:
         )
     except Exception as e:
         logger.warning(f"[main] Ollama model setup skipped: {e}")
+
     # ── Lazy imports (so logging is configured before module-level init runs)
     try:
         from observer     import ScreenObserver
@@ -289,6 +329,7 @@ def main() -> None:
         print(f"[main] Fatal import error: {e}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         sys.exit(1)
+
     # ── Shared instances ─────────────────────────────────────────────────────
     try:
         observer  = ScreenObserver(config)
@@ -298,8 +339,10 @@ def main() -> None:
         print(f"[main] Failed to initialize observer: {e}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         sys.exit(1)
+
     adapter_type = "MOCK" if observer.is_mock else "LIVE"
     logger.info(f"[main] Observer ready (adapter: {adapter_type})")
+
     # ── Scenario (mock-only) ────────────────────────────────────────────────
     if args.scenario:
         if not observer.is_mock:
@@ -314,6 +357,7 @@ def main() -> None:
                 print(f"[main] Failed to load scenario: {e}", file=sys.stderr)
                 traceback.print_exc(file=sys.stderr)
                 sys.exit(1)
+
     # ── Budget configuration (P5) ───────────────────────────────────────────
     try:
         from budgets import BudgetStore
@@ -324,6 +368,7 @@ def main() -> None:
             logger.info(f"[main] Budgets configured: {bs.summary()}")
     except Exception as e:
         logger.warning(f"[main] Budget setup skipped: {e}")
+
     # ── Redaction (P5) ──────────────────────────────────────────────────────
     try:
         from redaction import Redactor
@@ -334,6 +379,7 @@ def main() -> None:
             logger.info(f"[main] Redaction active: {red.status()}")
     except Exception as e:
         logger.warning(f"[main] Redaction setup skipped: {e}")
+
     # ── Audit log (P5) ──────────────────────────────────────────────────────
     try:
         from audit import AuditLogger
@@ -344,11 +390,14 @@ def main() -> None:
             logger.info(f"[main] Audit log → {au.path}")
     except Exception as e:
         logger.warning(f"[main] Audit setup skipped: {e}")
+
     # ── Web inspector ────────────────────────────────────────────────────────
     if args.mode in ("inspect", "both"):
         from web_inspector import create_web_app
+
         host = config["web_ui"]["host"]
         port = config["web_ui"]["port"]
+
         warning = bind_warning(host)
         if warning:
             print(warning, file=sys.stderr)
@@ -357,7 +406,9 @@ def main() -> None:
                 f"(web_ui.host={host!r}); this is an explicit opt-in — see "
                 "README 'Security & Network Bind Defaults'"
             )
+
         app  = create_web_app(observer, renderer, describer, config)
+
         def _run_flask():
             try:
                 # use_reloader=False is essential — reloader spawns a child process
@@ -366,10 +417,13 @@ def main() -> None:
             except Exception as e:
                 print(f"[main:flask_thread] {e}", file=sys.stderr)
                 traceback.print_exc(file=sys.stderr)
+
         flask_thread = threading.Thread(target=_run_flask, daemon=True, name="web-inspector")
         flask_thread.start()
+
         print(f"[screen_observer] Web inspector → http://{host}:{port}", file=sys.stderr)
         logger.info(f"[main] Web inspector running at http://{host}:{port}")
+
         if args.mode == "inspect":
             # In inspect-only mode the Flask thread is all there is; join it
             # so the process doesn't exit immediately.
@@ -378,9 +432,11 @@ def main() -> None:
             except KeyboardInterrupt:
                 print("\n[screen_observer] Shutting down.", file=sys.stderr)
             return
+
     # ── MCP stdio server (runs on main thread) ───────────────────────────────
     if args.mode in ("mcp", "both"):
         from mcp_server import MCPServer
+
         server = MCPServer(observer, renderer, describer, config)
         try:
             server.run()
@@ -390,5 +446,7 @@ def main() -> None:
             print(f"[main:mcp_server] {e}", file=sys.stderr)
             traceback.print_exc(file=sys.stderr)
             sys.exit(1)
+
+
 if __name__ == "__main__":
     main()
