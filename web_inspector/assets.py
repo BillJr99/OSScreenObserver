@@ -1140,34 +1140,56 @@ function truncate(s, n) { return s.length > n ? s.slice(0, n-1) + '…' : s; }
 async function signIn() {
   const hash = window.location.hash.replace(/^#/, '');
   if (hash) {
-    let ok = false;
+    // The redeem route answers 200 whether or not the code was real, so the
+    // only proof of a session is the cookie it sets.  No cookie means no
+    // session: a spent link lands here too.
+    let session = null;
     try {
       const r = await fetch('/api/session/redeem', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({code: hash}),
       });
-      ok = r.ok;
-    } catch (e) { ok = false; }
+      // The redeem route answers 200 whether or not the code was real, so the
+      // cookie is proved by a follow-up probe, not by that status alone.
+      session = r.ok ? await hasSession() : false;
+    } catch (e) { session = null; }
     // Drop the fragment either way; it is one use and never needed again.
     history.replaceState(null, '', window.location.pathname + window.location.search);
-    if (!ok) { showNoSession(); return; }
-  } else if (!(await hasSession())) {
+    if (session === null) { showError('the inspector server did not answer'); return; }
+    if (!session) { showNoSession(); return; }
+  } else {
     // A reload or a second tab has no fragment but may hold the 12 h cookie.
-    showNoSession();
-    return;
+    let session = null;
+    try { session = await hasSession(); } catch (e) { session = null; }
+    if (session === null) { showError('the inspector server did not answer'); return; }
+    if (!session) { showNoSession(); return; }
   }
   loadWindows(true);
   _populateToolList();
 }
 
-// True when the cookie this server issued is still good.  A cheap keyed GET is
-// the test; the session lives in the server's memory, not in the fragment.
+// The answer to "does this browser hold a live session?": true, false, or null.
+// A cheap keyed GET is the test; the session lives in the server's memory, not
+// in the fragment.  A 401 means no session (a spent code leaves no cookie); a
+// request that never arrived is null, which the caller shows as ERROR rather
+// than as NO SESSION on a server that did not answer at all.
 async function hasSession() {
+  let r;
   try {
-    const r = await fetch('/api/windows');
-    return r.ok;
-  } catch (e) { return false; }
+    r = await fetch('/api/windows');
+  } catch (e) { return null; }
+  if (r.status === 401) { return false; }
+  return r.ok;
+}
+
+// The server answered nothing usable (a dead port, a refused connection).  This
+// is not NO SESSION: the operator must know the inspector itself is unreachable.
+function showError(message) {
+  const status = document.getElementById('status-text');
+  const note = document.getElementById('session-text');
+  if (status) status.textContent = 'ERROR';
+  if (note) note.textContent = message || 'the inspector server did not answer';
 }
 
 // Without a session the API answers 401, so the page says what to do instead of

@@ -81,11 +81,75 @@ def test_the_page_script_spends_the_fragment_it_was_given():
 def test_a_reload_without_the_fragment_still_uses_the_cookie():
     """A reload or a second tab has no fragment; the 12 h cookie must be the
     session, or every reload would send the user back to a restart."""
-    script = re.search(r"<script>(.*)</script>", _HTML, re.S).group(1)
-    assert "hasSession" in script, "the page never asks the API whether the cookie is good"
-    assert "fetch('/api/windows')" in script, "the session probe is not a keyed GET"
-    # The no-fragment branch must not be the NO SESSION branch.
-    assert "else if (!(await hasSession()))" in script
+    sign_in = _js_functions(_script())["signIn"]
+    assert "hasSession" in sign_in, "the page never asks the API whether the cookie is good"
+    assert "fetch('/api/windows')" in _js_functions(_script())["hasSession"], \
+        "the session probe is not a keyed GET"
+    # A reload with no fragment reaches the windows load only through the probe.
+    gated = re.search(r"if\s*\(!session\)\s*\{\s*showNoSession\(\);\s*return;\s*\}", sign_in)
+    assert gated, "a no-fragment reload does not gate on the session probe"
+
+
+def _script() -> str:
+    return re.search(r"<script>(.*)</script>", _HTML, re.S).group(1)
+
+
+def _js_functions(body: str) -> dict[str, str]:
+    """Every top-level JS function in the page, by name.
+
+    A crude brace counter rather than a parser: the page's script is plain ES2017
+    with no nested braces inside strings or regexes in the functions tested here.
+    """
+    out = {}
+    for match in re.finditer(r"(?:async\s+)?function\s+(\w+)\s*\(", body):
+        name = match.group(1)
+        depth = 0
+        start = body.index("{", match.end() - 1)
+        at = start
+        while at < len(body):
+            if body[at] == "{":
+                depth += 1
+            elif body[at] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            at += 1
+        out[name] = body[start:at + 1]
+    return out
+
+
+def test_has_session_tells_a_401_from_a_failed_request():
+    """Three answers, not two.  A live cookie is true, a 401 is false (a spent
+    code leaves no cookie), and a request that never arrived returns null.  The
+    third must be distinct, or the page says NO SESSION when nothing answered."""
+    probe = _js_functions(_script())["hasSession"]
+    assert "fetch('/api/windows')" in probe, "the probe is not the keyed GET"
+    assert "r.status === 401" in probe, "the 401 case is not named"
+    assert "return null" in probe, "a failed request is not told apart from a 401"
+
+
+def test_sign_in_stops_after_no_session_in_both_branches():
+    """A missing or spent code lands on NO SESSION and loads no windows.  Before
+    this fix the fragment branch called showNoSession() and still ran
+    loadWindows(), whose own 401 painted ERROR over it: a spent link showed
+    ERROR instead of NO SESSION."""
+    functions = _js_functions(_script())
+    sign_in = functions["signIn"]
+
+    def stops(report: str) -> bool:
+        # The report call and its return sit together, so reporting cannot fall
+        # through to the load below.
+        return re.search(re.escape(report) + r"[^;]*;\s*return;", sign_in) is not None
+
+    assert stops("showNoSession()"), "the NO SESSION branch keeps loading"
+    assert stops("showError("), "the unreachable-server branch keeps loading"
+
+    assert "loadWindows(true);" in sign_in, "a signed-in page never loads windows"
+    # Every decision that is not a live session returns before the load.
+    for marker in ("showNoSession()", "showError("):
+        assert sign_in.index(marker) < sign_in.rindex("loadWindows(true);")
+    # The only path past the branches reaches the load, and it is a real call.
+    assert sign_in.count("await hasSession()") >= 2, "each branch must ask the API"
 
 
 # ---------------------------------------------------------------------------

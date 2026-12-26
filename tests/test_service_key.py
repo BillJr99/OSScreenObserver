@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,28 @@ def test_check_reports_missing_without_creating_anything(repo):
     assert result.returncode == 0
     assert "missing" in result.stdout
     assert not key_file(repo).exists()
+
+
+def test_a_whitespace_only_env_key_is_ignored(monkeypatch, repo):
+    """GUI_SERVICE_KEY='   ' is an unset variable someone padded, not a key.
+
+    The key file is written directly rather than through the generator: this test is about how load_key
+    reads the environment, and the script resolves its own root.
+    """
+    key_file(repo).parent.mkdir(parents=True, exist_ok=True)
+    key_file(repo).write_bytes(b"ab" * 21 + b"c" + b"\n")
+    monkeypatch.setenv("GUI_SERVICE_KEY", "   ")
+    monkeypatch.delenv("GUI_SERVICE_KEY_FILE", raising=False)
+    import service_key
+    assert service_key.load_key(repo) == key_file(repo).read_bytes().strip()
+
+
+def test_key_matches_refuses_an_all_whitespace_pair():
+    """A blank value must not match a blank key: trim before testing emptiness."""
+    import service_key
+    assert service_key.key_matches(b" ", b" ") is False
+    assert service_key.key_matches(b"\n", b"\t") is False
+    assert service_key.key_matches(None, b" ") is False
 
 
 def test_the_two_copies_of_the_script_are_identical():
