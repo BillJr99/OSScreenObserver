@@ -33,16 +33,17 @@ _XDOTOOL = shutil.which("xdotool")
 @pytest.fixture()
 def xdisplay(tmp_path):
     """A real Xvfb with no window manager, and no Xauthority (Xvfb without -auth)."""
-    if not _XVFB:
-        pytest.skip("Xvfb not installed")
+    _require_display_tools()
     auth = tmp_path / "xauth"
     auth.write_bytes(b"")
-    # Xvfb wants a display number, not the ":99" form an env var usually has.
-    env = {**os.environ, "DISPLAY": "99", "XAUTHORITY": str(auth)}
-    proc = subprocess.Popen([_XVFB, "99", "-screen", "0", "1280x1024x24"],
+    # Both the server argument and $DISPLAY use the ":N" form; python-xlib
+    # rejects a bare number ("Bad display name '99'"), and wmctrl wants the
+    # colon too.  A display already in use means another Xvfb holds :99.
+    env = {**os.environ, "DISPLAY": ":99", "XAUTHORITY": str(auth)}
+    proc = subprocess.Popen([_XVFB, ":99", "-screen", "0", "1280x1024x24"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env=env)
-    os.environ["DISPLAY"] = "99"
+    os.environ["DISPLAY"] = ":99"
     os.environ["XAUTHORITY"] = str(auth)
     time.sleep(2)
     try:
@@ -50,6 +51,14 @@ def xdisplay(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def _require_display_tools():
+    """The whole file needs a real Xvfb and wmctrl; xdotool for the pointer read."""
+    if not _XVFB:
+        pytest.skip("Xvfb not installed")
+    if not shutil.which("wmctrl"):
+        pytest.skip("wmctrl not installed")
 
 
 def _pointer(env):
@@ -63,13 +72,11 @@ def _pointer(env):
     return int(vals["x"]), int(vals["y"])
 
 
-    return int(vals["x"]), int(vals["y"])
-
-
 def test_a_bare_xvfb_lists_no_windows(xdisplay, monkeypatch):
+    _require_display_tools()
     from observer import ScreenObserver
 
-    monkeypatch.setenv("DISPLAY", "99")
+    monkeypatch.setenv("DISPLAY", ":99")
     obs = ScreenObserver({"mock": False, "platform": "Linux"})
     assert type(obs._adapter).__name__ == "LinuxAdapter"
     assert obs.list_windows() == []
@@ -78,10 +85,11 @@ def test_a_bare_xvfb_lists_no_windows(xdisplay, monkeypatch):
 def test_a_bare_xvfb_answers_the_404_branch_not_the_400_one(xdisplay, monkeypatch):
     """No window manager means 0 windows; an index that is not there is the
     honest answer, with the real count."""
+    _require_display_tools()
     from observer import ScreenObserver
     import tools.actions as actions
 
-    monkeypatch.setenv("DISPLAY", "99")
+    monkeypatch.setenv("DISPLAY", ":99")
     obs = ScreenObserver({"mock": False, "platform": "Linux"})
     ctx = type("Ctx", (), {"observer": obs, "config": {}})()
     out = actions.bring_to_foreground(ctx, {"window_index": 0})
@@ -91,6 +99,7 @@ def test_a_bare_xvfb_answers_the_404_branch_not_the_400_one(xdisplay, monkeypatc
 
 
 def test_a_click_and_a_scroll_reach_the_display(xdisplay):
+    _require_display_tools()
     pyautogui = pytest.importorskip("pyautogui")
     if not _XDOTOOL:
         pytest.skip("xdotool not installed")
