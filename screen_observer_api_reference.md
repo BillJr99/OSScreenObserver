@@ -933,9 +933,10 @@ returns HTTP 404. Disabled or covered options return HTTP 409.
 Check `error.code`, `error.message`, `error.recoverable` and
 `error.suggested_next_tool` before retrying.
 
-Drags addressed to a window or element require the same window to retain
-focus. Windows also checks the foreground handle for targeted clicks and
-scrolls. A background target returns `WindowOccluded`. A drag between raw
+For a drag addressed to a window or element, the observer checks window
+identity and focus just before starting the gesture. Focus can still change
+during the drag. Windows also checks the foreground handle for targeted
+clicks and scrolls. A background target returns `WindowOccluded`. A drag between raw
 coordinates without a window identifier has no target identity to check.
 
 ### Observation with diff and synchronization
