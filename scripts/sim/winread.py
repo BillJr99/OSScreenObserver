@@ -9,6 +9,17 @@ from __future__ import annotations
 
 import re
 
+# Raw UIA property IDs (UIAutomationClient.h).  Same values the observer's
+# own walker uses, kept local so this file stays independent of the server.
+UIA_CONTROL_TYPE = 30003
+UIA_NAME = 30005
+UIA_AUTOMATION_ID = 30011
+UIA_VALUE = 30045
+# ControlType.Edit (50004) and ControlType.Document (50030): Notepad's text
+# surface is a Document on some builds and an Edit on others.  50003 is
+# ComboBox, not the edit surface.
+TEXT_CONTROL_TYPES = (50004, 50030)
+
 
 def _win32():
     import win32con
@@ -92,12 +103,19 @@ def uia_nodes(hwnd, max_depth: int = 6):
         if depth > max_depth:
             return
         try:
-            ctrl = elem.GetCurrentPropertyValue(30003)
-            name = elem.GetCurrentPropertyValue(30005) or ""
-            aid = elem.GetCurrentPropertyValue(30011) or ""
+            ctrl = elem.GetCurrentPropertyValue(UIA_CONTROL_TYPE)
+            name = elem.GetCurrentPropertyValue(UIA_NAME) or ""
+            aid = elem.GetCurrentPropertyValue(UIA_AUTOMATION_ID) or ""
         except Exception:
             ctrl, name, aid = -1, "", ""
-        out.append({"depth": depth, "type": ctrl, "name": name, "aid": aid})
+        # The Value pattern is absent on most controls; read it separately
+        # so its failure does not discard the other three properties.
+        try:
+            value = elem.GetCurrentPropertyValue(UIA_VALUE)
+        except Exception:
+            value = None
+        out.append({"depth": depth, "type": ctrl, "name": name,
+                    "aid": aid, "value": value})
         try:
             kids = elem.FindAll(2, true)
             for i in range(kids.Length):
@@ -107,6 +125,27 @@ def uia_nodes(hwnd, max_depth: int = 6):
 
     walk(root, 0, "")
     return out
+
+
+def uia_edit_value(hwnd) -> str | None:
+    """Read Notepad's text through raw UIA, not through OSO.
+
+    Windows 11 Notepad exposes no Win32 ``Edit`` child HWND, so
+    :func:`edit_text` returns ``None`` even after a successful type.  Walk
+    the same raw UIA tree the observer uses and return the first text
+    control's ValuePattern value; fall back to its Name only when the
+    control exposes no value at all (an empty string is a real value).
+    """
+    nodes = uia_nodes(hwnd)
+    for ctrl_type in TEXT_CONTROL_TYPES:
+        typed = [n for n in nodes if n.get("type") == ctrl_type]
+        for node in typed:
+            if node.get("value") is not None:
+                return str(node["value"])
+        for node in typed:
+            if node.get("name"):
+                return str(node["name"])
+    return None
 
 
 def calc_display() -> str | None:
@@ -122,6 +161,27 @@ def calc_display() -> str | None:
     names = [n["name"] for n in uia_nodes(wins[0]["hwnd"])
              if re.search(r"\d", n["name"] or "")]
     return " | ".join(names)
+
+
+def calc_result() -> str | None:
+    """Calculator's result readout through its CalculatorResults control.
+
+    The AutomationId is stable across builds while the Name is localised,
+    so read that control directly instead of scanning for digit-bearing
+    names (which also match every button on the number pad).
+    """
+    wins = find_windows("Calculator")
+    if not wins:
+        return None
+    for node in uia_nodes(wins[0]["hwnd"], max_depth=8):
+        if node.get("aid") == "CalculatorResults":
+            name = node.get("name")
+            if name:
+                return str(name)
+            value = node.get("value")
+            if value is not None:
+                return str(value)
+    return None
 
 
 def shot_region(rect) -> bytes | None:

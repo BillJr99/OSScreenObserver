@@ -74,7 +74,6 @@ jobs:
             windows-tools.txt
             windows-tools.json
             windows-tools-console.txt
-            server-sim.log
           if-no-files-found: warn
 
   macos:

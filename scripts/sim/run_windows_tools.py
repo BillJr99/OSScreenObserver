@@ -2,9 +2,9 @@
 
 Starts `python main.py --mode inspect` from this checkout, waits for the REST
 API, then drives every tool through POST /api/tool/<name>. Every effect is
-read back from the target program (Notepad edit text through the Win32 Edit
-control, Calculator through its UI Automation text, window rects through
-win32gui), never from `ok:true` alone.
+read back from the target program (Notepad edit text and Calculator's result
+through raw UI Automation, window rects through win32gui), never from
+`ok:true` alone.
 
 Writes windows-tools.txt (human) and windows-tools.json (machine) in the
 current directory.
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -22,13 +24,14 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from winread import (calc_display, edit_text, find_windows, foreground_window,
-                     mouse_pos, shot_region, top_level_classes)
+from winread import (calc_result, find_windows, foreground_window, mouse_pos,
+                     shot_region, top_level_classes, uia_edit_value)
 
 # This file lives at scripts/sim/, so the repo root is three levels up. Two
 # lands on scripts/, where there is no main.py and the server never starts.
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-REST = os.environ.get("OSO_REST", "http://127.0.0.1:5001")
+REST = "http://127.0.0.1:5001"
+SESSION_KEY = secrets.token_urlsafe(32)
 
 RESULTS: list[tuple[str, bool, str]] = []   # (tool, ok, note)
 RAW_CALLS: list[dict[str, Any]] = []        # full request/response log
@@ -41,7 +44,7 @@ def _http(name: str, args: dict, method: str = "POST"):
     data = json.dumps(args).encode() if method == "POST" else None
     req = urllib.request.Request(
         url, data=data, method=method,
-        headers={"Content-Type": "application/json"})
+        headers={"Content-Type": "application/json", "X-Service-Key": SESSION_KEY})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             return resp.status, json.loads(resp.read().decode() or "{}")
@@ -76,7 +79,8 @@ def body_ok(body: dict) -> bool:
 def wait_server(seconds: int = 90) -> bool:
     for _ in range(seconds * 2):
         try:
-            with urllib.request.urlopen(REST + "/api/windows", timeout=2) as r:
+            request = urllib.request.Request(REST + "/api/windows", headers={"X-Service-Key": SESSION_KEY})
+            with urllib.request.urlopen(request, timeout=2) as r:
                 if r.status == 200:
                     return True
         except Exception:
@@ -86,12 +90,12 @@ def wait_server(seconds: int = 90) -> bool:
 
 def start_server():
     cfg = os.path.join(tempfile.gettempdir(), "oso-sim-config.json")
-    log = open(os.path.join(REPO, "server-sim.log"), "w", encoding="utf-8")
     proc = subprocess.Popen(
         [sys.executable, "main.py", "--mode", "inspect", "--port", "5001",
          "--config", cfg],
         cwd=REPO, stdin=subprocess.DEVNULL,
-        stdout=log, stderr=subprocess.STDOUT)
+        env={**os.environ, "GUI_SERVICE_KEY": SESSION_KEY},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return proc
 
 
@@ -162,23 +166,23 @@ def scene_notepad():
     record("bring_to_foreground", body_ok(body) and fg == hwnd,
            f"fg={fg} notepad={hwnd}")
 
-    # --- text entry, read back from the Edit control ---
-    before = edit_text(hwnd) or ""
+    # --- text entry, read back through raw UIA ---
+    before = uia_edit_value(hwnd) or ""
     st, body = call("type_and_observe", {"text": "OSO-WIN-1", **wargs})
     time.sleep(0.4)
-    after = edit_text(hwnd) or ""
+    after = uia_edit_value(hwnd) or ""
     record("type_and_observe", "OSO-WIN-1" in after,
            f"before={before[-12:]!r} after={after[-24:]!r}")
 
     st, body = call("type_text", {"text": "-ABC", **wargs})
     time.sleep(0.3)
-    after = edit_text(hwnd) or ""
+    after = uia_edit_value(hwnd) or ""
     record("type_text", "OSO-WIN-1-ABC" in after, f"edit={after[-24:]!r}")
 
     st, body = call("press_key", {"keys": "end", **wargs})
     st2, body2 = call("press_key_and_observe", {"keys": "return", **wargs})
     time.sleep(0.3)
-    after = edit_text(hwnd) or ""
+    after = uia_edit_value(hwnd) or ""
     record("press_key", body_ok(body), f"status={st}")
     record("press_key_and_observe", body_ok(body2) and
            bool(body2.get("observation")), f"status={st2}")
@@ -201,12 +205,12 @@ def scene_notepad():
     st, body = call("set_value", {"selector": sel, "value": "SET-VALUE-42",
                                   **wargs})
     time.sleep(0.4)
-    after = edit_text(hwnd) or ""
+    after = uia_edit_value(hwnd) or ""
     record("set_value", "SET-VALUE-42" in after, f"edit={after[-24:]!r}")
 
     st, body = call("clear_text", {"selector": sel, **wargs})
     time.sleep(0.3)
-    after = edit_text(hwnd) or ""
+    after = uia_edit_value(hwnd) or ""
     record("clear_text", after.strip() == "", f"edit={after[-12:]!r}")
 
     st, body = call("key_into_element", {"selector": sel, "keys": "ctrl+a",
@@ -364,24 +368,46 @@ def scene_calculator():
     wargs = {"window_uid": uid} if uid else {}
     record("calc_listed", bool(uid), f"uid={uid}")
 
-    calls = [("Four", "Button[name=\"Four\"]"),
-             ("Plus", "Button[name=\"Plus\"]"),
-             ("Five", "Button[name=\"Five\"]"),
-             ("Equals", "Button[name=\"Equals\"]")]
-    before_shot = shot_region(find_windows("Calculator")[0]["rect"])
-    before_txt = calc_display()
+    # Button names differ by Calculator build (this runner names the digit
+    # buttons "4"/"5", not "Four"/"Five").  Resolve each control through
+    # find_element, assert it resolved, then click by its element_id so a
+    # wrong name fails with the real candidates instead of a silent no-op.
+    buttons = [("4", "Four"),
+               ("+", "Plus", "Add"),
+               ("5", "Five"),
+               ("Equals", "=")]
+
+    def resolve(candidates):
+        for label in candidates:
+            sel = f'Button[name="{label}"]'
+            st, body = call("find_element", {"selector": sel, **wargs})
+            eid = body.get("element_id")
+            if eid:
+                return sel, eid
+        return None, None
+
+    rect = find_windows("Calculator")[0]["rect"]
+    before_shot = shot_region(rect)
+    before_result = calc_result()
+    selectors = []
     oks = []
-    for label, sel in calls:
-        st, body = call("click_element", {"selector": sel, **wargs})
+    for candidates in buttons:
+        sel, eid = resolve(candidates)
+        selectors.append(sel)
+        if not eid:
+            oks.append(False)
+            continue
+        st, body = call("click_element", {"element_id": eid, **wargs})
         oks.append(body_ok(body))
         time.sleep(0.35)
     time.sleep(0.8)
     after_shot = shot_region(find_windows("Calculator")[0]["rect"])
-    after_txt = calc_display()
-    changed = (before_shot != after_shot)
-    record("calc_click_four_plus_five_equals", all(oks) and changed,
-           f"display {before_txt!r} -> {after_txt!r} "
-           f"pixels_changed={changed} oks={oks}")
+    after_result = calc_result()
+    changed = bool(before_shot and after_shot and before_shot != after_shot)
+    record("calc_click_four_plus_five_equals",
+           all(oks) and changed and re.findall(r"\d+", after_result or "") == ["9"],
+           f"selectors={selectors} result {before_result!r} -> "
+           f"{after_result!r} pixels_changed={changed} oks={oks}")
 
 
 def scene_two_same_titles():
@@ -425,7 +451,9 @@ def scene_trace_replay():
     st, body = call("trace_status", {})
     record("trace_status", body_ok(body), f"status={st}")
     if path and os.path.exists(path):
-        st, body = call("replay_start", {"path": path, "mode": "record"})
+        # replay.load accepts only execute/verify; "record" is a trace mode,
+        # not a replay mode, and comes back as a 400 BadRequest.
+        st, body = call("replay_start", {"path": path, "mode": "verify"})
         rid = body.get("replay_id")
         record("replay_start", bool(rid), f"id={rid} total={body.get('total')}")
         if rid:
