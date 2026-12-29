@@ -104,13 +104,17 @@ def _do_element_action(ctx: ToolContext, *, action_name: str, args: Dict[str, An
     ok = bool(executor_result.get("success", True))
     err_obj: Optional[Dict[str, Any]] = None
     if not ok:
-        err_obj = {
-            "code": executor_result.get("error_code", Code.INTERNAL),
-            "message": str(executor_result.get("error", "action failed")),
-            "recoverable": bool(executor_result.get("error_recoverable", False)),
-            "suggested_next_tool": executor_result.get("suggested_next_tool"),
-            "context": {},
-        }
+        error = executor_result.get("error", "action failed")
+        if isinstance(error, dict) and "code" in error and "message" in error:
+            err_obj = error
+        else:
+            err_obj = {
+                "code": executor_result.get("error_code", Code.INTERNAL),
+                "message": str(error),
+                "recoverable": bool(executor_result.get("error_recoverable", False)),
+                "suggested_next_tool": executor_result.get("suggested_next_tool"),
+                "context": {},
+            }
 
     extra: Dict[str, Any] = {}
     if "warning" in (res.warning or ""):
@@ -242,18 +246,12 @@ def select_option(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
                 if 0 <= idx < len(fresh.children):
                     target = fresh.children[idx]
         if target is None:
-            return {"success": False,
-                    "error_code": Code.ELEMENT_NOT_FOUND,
-                    "error_recoverable": True,
-                    "suggested_next_tool": "find_element",
-                    "error": "option not found after opening selector: "
-                             f"{option_name if option_name is not None else option_index}"}
+            requested = option_name if option_name is not None else option_index
+            return error_dict(Code.ELEMENT_NOT_FOUND, f"option not found after opening selector: {requested}")
         if not target.enabled:
-            return {"success": False, "error_code": Code.ELEMENT_DISABLED,
-                    "error": "option is disabled"}
+            return error_dict(Code.ELEMENT_DISABLED, "option is disabled")
         if ctx.observer.is_element_occluded(target.bounds, info.handle, ctx.observer.list_windows()):
-            return {"success": False, "error_code": Code.ELEMENT_OCCLUDED,
-                    "error": "option is occluded"}
+            return error_dict(Code.ELEMENT_OCCLUDED, "option is occluded")
         return ctx.observer.perform_action(
             "click_at",
             value={"x": target.bounds.center_x, "y": target.bounds.center_y,
@@ -420,6 +418,9 @@ def drag(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     modifiers = list(args.get("modifiers") or [])
     # Resolve element references on either end.
     windows, res = _resolve_window(ctx, args)
+    explicit = any(args.get(k) is not None for k in ("window_uid", "window_title", "window_index"))
+    if explicit and res.info is None:
+        return error_dict(Code.WINDOW_GONE, "drag target window not found", step_id=step_id)
     info = res.info or _focused_window(windows)
     tree = (ctx.observer.get_element_tree(info.handle,
                                           window_uid=info.window_uid)
@@ -475,6 +476,13 @@ def drag(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
                 if confirm_check is not None:
                     return {**confirm_check, "step_id": step_id}
                 break   # token validated for the matching endpoint
+
+    if info and (explicit or any(pt.get("selector") or pt.get("element_id") for pt in (src, dst))):
+        current = ctx.observer.window_by_uid(ctx.observer.list_windows(), info.window_uid)
+        if current is None or current.handle != info.handle:
+            return error_dict(Code.WINDOW_GONE, "drag target changed", step_id=step_id)
+        if not current.is_focused:
+            return error_dict(Code.WINDOW_OCCLUDED, "drag target lost focus", step_id=step_id)
 
     duration = float(args.get("duration_s", 0.5))
     path = [p1, ((p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2), p2]

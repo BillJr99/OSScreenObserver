@@ -927,6 +927,17 @@ POST /api/drag
       modifiers?:[...], duration_s?, window_*}
 ```
 
+After opening a selector, the observer searches its refreshed descendants
+by name or its direct children by zero-based index. A missing option
+returns HTTP 404. Disabled or covered options return HTTP 409.
+Check `error.code`, `error.message`, `error.recoverable` and
+`error.suggested_next_tool` before retrying.
+
+Drags addressed to a window or element require the same window to retain
+focus. Windows also checks the foreground handle for targeted clicks and
+scrolls. A background target returns `WindowOccluded`. A drag between raw
+coordinates without a window identifier has no target identity to check.
+
 ### Observation with diff and synchronization
 
 ```

@@ -199,3 +199,33 @@ def test_named_option_does_not_click_unrelated_control():
     result = dispatch(_ctx(observer), "select_option", {"element_id": "sel", "option_name": "Cut"})
     assert result["error"]["code"] == Code.ELEMENT_NOT_FOUND
     assert len(observer.actions) == 1
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_unavailable_option_suggests_recovery(disabled):
+    reset_session_for_tests()
+    item = UIElement(element_id="opt", name="Cut", role="MenuItem", enabled=not disabled,
+                     bounds=Bounds(10, 40, 80, 20))
+    observer = FakeObserver(_combo([]), _combo([item]))
+    observer.is_element_occluded = lambda bounds, *_: bounds.center_y == 50
+    result = dispatch(_ctx(observer), "select_option", {"element_id": "sel", "option_index": 0})
+    assert result["error"]["recoverable"]
+    assert result["error"]["suggested_next_tool"] == ("wait_for" if disabled else "bring_to_foreground")
+    assert len(observer.actions) == 1
+
+
+def test_targeted_drag_stops_on_focus_loss(monkeypatch):
+    reset_session_for_tests()
+    observer = FakeObserver(_combo([]), _combo([]))
+    focused = observer.list_windows()
+    background = observer.list_windows()
+    background[0].is_focused = False
+    listings = iter([focused, background])
+    observer.list_windows = lambda: next(listings, background)
+    calls = []
+    monkeypatch.setitem(sys.modules, "pyautogui", types.SimpleNamespace(
+        moveTo=lambda *a: calls.append(a), dragTo=lambda *a, **kw: calls.append(a)))
+    result = dispatch(_ctx(observer), "drag", {
+        "window_uid": "win-1", "from": {"element_id": "sel"}, "to": {"x": 50, "y": 80}})
+    assert calls == []
+    assert result["error"]["code"] == Code.WINDOW_OCCLUDED
