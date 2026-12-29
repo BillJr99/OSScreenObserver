@@ -293,6 +293,8 @@ def test_an_empty_type_or_key_value_is_a_bad_request_not_unsupported():
 def test_api_action_forwards_the_element_verbs(client, action, tool, extra):
     body = {"action": action, "window_index": 0,
             "selector": 'Window/MenuBar/MenuItem[name="Edit"]'}
+    if action == "select_option":
+        body["selector"] = "Window/MenuBar"
     body.update(extra)
     r = client.post("/api/action", json=body)
     body_out = r.get_json()

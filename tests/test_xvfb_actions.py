@@ -6,8 +6,7 @@ therefore reach its 404 branch and say "0 windows", not the 400 "is required"
 branch.
 
 S-11: a scroll must reach the display, not just answer a dict.  pyautogui drives
-XTest, so the proof is the X connection itself: `size()` answers with the real
-screen, and a `moveTo` is read back by xdotool.
+XTest. A fixture window records the button presses it actually receives.
 """
 from __future__ import annotations
 
@@ -27,11 +26,10 @@ if str(ROOT) not in sys.path:
 pytestmark = pytest.mark.needs_display
 
 _XVFB = shutil.which("Xvfb")
-_XDOTOOL = shutil.which("xdotool")
 
 
 @pytest.fixture()
-def xdisplay(tmp_path):
+def xdisplay(tmp_path, monkeypatch):
     """A real Xvfb with no window manager, and no Xauthority (Xvfb without -auth)."""
     _require_display_tools()
     auth = tmp_path / "xauth"
@@ -43,10 +41,12 @@ def xdisplay(tmp_path):
     proc = subprocess.Popen([_XVFB, ":99", "-screen", "0", "1280x1024x24"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env=env)
-    os.environ["DISPLAY"] = ":99"
-    os.environ["XAUTHORITY"] = str(auth)
+    monkeypatch.setenv("DISPLAY", ":99")
+    monkeypatch.setenv("XAUTHORITY", str(auth))
     time.sleep(2)
     try:
+        if proc.poll() is not None:
+            pytest.fail("Fixture could not start its own display")
         yield env
     finally:
         proc.terminate()
@@ -54,22 +54,11 @@ def xdisplay(tmp_path):
 
 
 def _require_display_tools():
-    """The whole file needs a real Xvfb and wmctrl; xdotool for the pointer read."""
+    """The whole file needs a real Xvfb and wmctrl."""
     if not _XVFB:
         pytest.skip("Xvfb not installed")
     if not shutil.which("wmctrl"):
         pytest.skip("wmctrl not installed")
-
-
-def _pointer(env):
-    out = subprocess.run(["xdotool", "getmouselocation"], capture_output=True,
-                         text=True, env=env, check=True).stdout
-    vals = {}
-    for tok in out.split():
-        if ":" in tok:
-            k, v = tok.split(":", 1)
-            vals[k] = v
-    return int(vals["x"]), int(vals["y"])
 
 
 def test_a_bare_xvfb_lists_no_windows(xdisplay, monkeypatch):
@@ -100,11 +89,29 @@ def test_a_bare_xvfb_answers_the_404_branch_not_the_400_one(xdisplay, monkeypatc
 
 def test_a_click_and_a_scroll_reach_the_display(xdisplay):
     _require_display_tools()
-    pyautogui = pytest.importorskip("pyautogui")
-    if not _XDOTOOL:
-        pytest.skip("xdotool not installed")
+    # Import input libraries only in a fresh child bound to this fixture.
+    subprocess.run([sys.executable, "-c", """
+from Xlib import X, display
+import pyautogui
+from observer.adapters.actions import click_at, scroll
 
-    assert tuple(pyautogui.size()) == (1280, 1024)
-    pyautogui.moveTo(500, 400)
-    time.sleep(0.3)
-    assert _pointer(xdisplay) == (500, 400)
+connection = display.Display()
+screen = connection.screen()
+window = screen.root.create_window(
+    100, 100, 300, 200, 0, screen.root_depth, X.InputOutput,
+    X.CopyFromParent, event_mask=X.ButtonPressMask)
+window.map()
+connection.sync()
+point = {"x": 150, "y": 150}
+assert click_at(pyautogui, dict(point, button="right"))["success"]
+assert click_at(pyautogui, dict(point, double=True))["success"]
+assert scroll(pyautogui, dict(point, clicks=1))["success"]
+connection.sync()
+pressed = []
+while connection.pending_events():
+    event = connection.next_event()
+    if event.type == X.ButtonPress:
+        pressed.append(event.detail)
+assert pressed == [3, 1, 1, 4], pressed
+connection.close()
+"""], cwd=ROOT, env=xdisplay, check=True, timeout=20)

@@ -69,6 +69,31 @@ _UIA_CACHED_PROPS = (
 )
 
 
+def _foreground_refusal(hwnd) -> Optional[Dict[str, Any]]:
+    """Refuse a targeted pointer action on a window that is not the foreground one.
+
+    A click at a background window's coordinates lands on whatever is in front,
+    so the action is unsupported until the window is raised. ``hwnd is None`` is
+    a raw coordinate click, which is not targeted and is left alone; targeted
+    input requires a positive foreground match.
+    """
+    if hwnd is None:
+        return None
+    try:
+        import win32gui
+        if win32gui.GetForegroundWindow() == hwnd:
+            return None
+    except Exception:
+        pass
+    return _action_error(
+        Code.WINDOW_OCCLUDED,
+        "could not confirm the target is in the foreground; "
+        "bring it to the foreground first",
+        recoverable=True,
+        suggested_next_tool="bring_to_foreground",
+    )
+
+
 class WindowsAdapter:
     """Full Windows UIA adapter using pywinauto + pywin32."""
 
@@ -647,11 +672,17 @@ class WindowsAdapter:
             elif action == "click_at":
                 if not isinstance(value, dict):
                     return _action_error(Code.BAD_REQUEST, "click_at needs x and y")
+                refusal = _foreground_refusal(hwnd)
+                if refusal:
+                    return refusal
                 return _click_at_impl(pyautogui, value)
 
             elif action == "scroll":
                 if not isinstance(value, dict):
                     return _action_error(Code.BAD_REQUEST, "scroll needs clicks")
+                refusal = _foreground_refusal(hwnd)
+                if refusal:
+                    return refusal
                 return _scroll_impl(pyautogui, value)
 
             elif not self.ACTIONS.get(action, False):

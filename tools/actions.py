@@ -107,8 +107,8 @@ def _do_element_action(ctx: ToolContext, *, action_name: str, args: Dict[str, An
         err_obj = {
             "code": executor_result.get("error_code", Code.INTERNAL),
             "message": str(executor_result.get("error", "action failed")),
-            "recoverable": False,
-            "suggested_next_tool": None,
+            "recoverable": bool(executor_result.get("error_recoverable", False)),
+            "suggested_next_tool": executor_result.get("suggested_next_tool"),
             "context": {},
         }
 
@@ -213,34 +213,47 @@ def select_option(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
 
     def _exec(elem: UIElement, info: WindowInfo, _a: Dict[str, Any]
               ) -> Dict[str, Any]:
-        ctx.observer.perform_action(
+        opened = ctx.observer.perform_action(
             "click_at",
             value={"x": elem.bounds.center_x, "y": elem.bounds.center_y,
                    "button": "left", "double": False},
             hwnd=info.handle,
         )
+        if not opened.get("success"):
+            return {**opened, "success": False}
         # Re-walk to see the now-visible option list (bypass the cache —
         # the click above just changed the UI).
         new_tree = ctx.observer.get_element_tree(info.handle,
                                                  window_uid=info.window_uid,
                                                  use_cache=False)
         target: Optional[UIElement] = None
-        if new_tree is not None:
-            descendants = []
-            stack = [new_tree]
-            while stack:
-                e = stack.pop()
-                descendants.append(e)
-                stack.extend(e.children)
+        fresh = _find_by_id(new_tree, elem.element_id) if new_tree else None
+        if fresh is not None:
             if option_name is not None:
-                target = next((d for d in descendants if d.name == option_name), None)
+                stack = list(fresh.children)
+                while stack:
+                    child = stack.pop()
+                    if child.name == option_name:
+                        target = child
+                        break
+                    stack.extend(child.children)
             elif option_index is not None:
                 idx = int(option_index)
-                if 0 <= idx < len(elem.children):
-                    target = elem.children[idx]
+                if 0 <= idx < len(fresh.children):
+                    target = fresh.children[idx]
         if target is None:
             return {"success": False,
-                    "error": "option not found after opening selector"}
+                    "error_code": Code.ELEMENT_NOT_FOUND,
+                    "error_recoverable": True,
+                    "suggested_next_tool": "find_element",
+                    "error": "option not found after opening selector: "
+                             f"{option_name if option_name is not None else option_index}"}
+        if not target.enabled:
+            return {"success": False, "error_code": Code.ELEMENT_DISABLED,
+                    "error": "option is disabled"}
+        if ctx.observer.is_element_occluded(target.bounds, info.handle, ctx.observer.list_windows()):
+            return {"success": False, "error_code": Code.ELEMENT_OCCLUDED,
+                    "error": "option is occluded"}
         return ctx.observer.perform_action(
             "click_at",
             value={"x": target.bounds.center_x, "y": target.bounds.center_y,
