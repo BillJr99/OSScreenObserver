@@ -173,7 +173,8 @@ def calc_result() -> str | None:
     wins = find_windows("Calculator")
     if not wins:
         return None
-    for node in uia_nodes(wins[0]["hwnd"], max_depth=8):
+    nodes = uia_nodes(wins[0]["hwnd"], max_depth=8)
+    for node in nodes:
         if node.get("aid") == "CalculatorResults":
             name = node.get("name")
             if name:
@@ -181,6 +182,17 @@ def calc_result() -> str | None:
             value = node.get("value")
             if value is not None:
                 return str(value)
+    # The hosted Windows image uses classic win32calc. Its display is
+    # a numeric text control, without the modern CalculatorResults ID.
+    # Exclude every button, including the one labelled 9.
+    numbers = {
+        value.strip()
+        for node in nodes if node["type"] in (50004, 50020, 50030)
+        for value in (node.get("name"), node.get("value"))
+        if isinstance(value, str) and re.fullmatch(r"\s*-?\d+[.,]?\s*", value)
+    }
+    if len(numbers) == 1:
+        return numbers.pop()
     return None
 
 

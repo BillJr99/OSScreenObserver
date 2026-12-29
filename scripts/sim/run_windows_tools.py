@@ -405,7 +405,7 @@ def scene_calculator():
     after_result = calc_result()
     changed = bool(before_shot and after_shot and before_shot != after_shot)
     record("calc_click_four_plus_five_equals",
-           all(oks) and changed and re.findall(r"\d+", after_result or "") == ["9"],
+           all(oks) and changed and before_result != after_result and re.findall(r"\d+", after_result or "") == ["9"],
            f"selectors={selectors} result {before_result!r} -> "
            f"{after_result!r} pixels_changed={changed} oks={oks}")
 
