@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.user.conftest import KEY
+
 pytestmark = [pytest.mark.user]
 
 
@@ -16,7 +18,7 @@ class TestBudgetCaps:
     def test_max_actions_blocks_further_calls(self, oso_server_factory):
         srv = oso_server_factory(extra_args=["--max-actions", "2"])
         from tests.user.conftest import HttpJson
-        http = HttpJson(srv["base_url"])
+        http = HttpJson(srv["base_url"], headers=KEY)
         # Issue actions until the cap blocks one.
         results = []
         for _ in range(5):
@@ -32,7 +34,7 @@ class TestBudgetStatus:
     def test_status_reports_remaining_actions(self, oso_server_factory):
         srv = oso_server_factory(extra_args=["--max-actions", "5"])
         from tests.user.conftest import HttpJson
-        http = HttpJson(srv["base_url"])
+        http = HttpJson(srv["base_url"], headers=KEY)
         # Do one action to bump the counter.
         http.post("/api/element/click",
                   {"window_index": 0,
@@ -50,7 +52,7 @@ class TestRedaction:
                              "patterns": [{"regex": r"hunter2", "replace": "[REDACTED]"}]}}
         srv = oso_server_factory(config_overrides=cfg)
         from tests.user.conftest import HttpJson
-        http = HttpJson(srv["base_url"])
+        http = HttpJson(srv["base_url"], headers=KEY)
         _, body = http.get("/api/redaction_status")
         assert body["ok"] is True
 

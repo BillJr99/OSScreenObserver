@@ -7,9 +7,15 @@ Split out of observer.py (P3); behavior is unchanged.
 
 import io
 import logging
-import traceback
 from typing import Any, Dict, List, Optional
 
+from errors import Code
+from observer.adapters.actions import (
+    _action_error,
+    click_at as _click_at_impl,
+    require_value,
+    scroll as _scroll_impl,
+)
 from observer.models import Bounds, UIElement, WindowInfo
 
 logger = logging.getLogger(__name__)
@@ -51,8 +57,7 @@ class LinuxAdapter:
                                           window_uid=f"x11:{hwnd:x}"))
             return windows
         except Exception as e:
-            print(f"[LinuxAdapter:list_windows] {e}")
-            traceback.print_exc()
+            logger.warning("[LinuxAdapter:list_windows] wmctrl failed: %s", e)
             return []
 
     def _list_windows_xlib(self) -> List[WindowInfo]:
@@ -98,8 +103,7 @@ class LinuxAdapter:
                     continue
             return windows
         except Exception as e:
-            print(f"[LinuxAdapter:_list_windows_xlib] {e}")
-            traceback.print_exc()
+            logger.warning("[LinuxAdapter:_list_windows_xlib] %s", e)
             return []
 
     def get_element_tree(self, hwnd=None) -> Optional[UIElement]:
@@ -130,18 +134,46 @@ class LinuxAdapter:
             logger.debug("[LinuxAdapter:get_screenshot] scrot failed: %s", e)
         return None
 
+    # The actions this adapter can perform.  get_capabilities publishes it so a
+    # caller can see what a click here is worth before making it.
+    ACTIONS = {
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
+    }
+
+    def get_capabilities(self) -> Dict[str, Any]:
+        return {"actions": dict(self.ACTIONS)}
+
     def perform_action(self, action: str, element_id=None,
-                       value: Any = None, hwnd=None) -> Dict:
+                       value: Any = None, hwnd=None) -> Dict[str, Any]:
         try:
             import pyautogui
-            if action == "type" and value:
+            if action == "type":
+                refusal = require_value(value)
+                if refusal:
+                    return refusal
                 pyautogui.write(str(value), interval=0.02)
-                return {"success": True}
-            if action == "key" and value:
+                return {"success": True, "action": "type"}
+            if action == "key":
+                refusal = require_value(value)
+                if refusal:
+                    return refusal
                 pyautogui.hotkey(*str(value).lower().split("+"))
-                return {"success": True}
+                return {"success": True, "action": "key"}
+            if action == "click_at":
+                if not isinstance(value, dict):
+                    return _action_error(Code.BAD_REQUEST, "click_at needs x and y")
+                return _click_at_impl(pyautogui, value)
+            if action == "scroll":
+                if not isinstance(value, dict):
+                    return _action_error(Code.BAD_REQUEST, "scroll needs clicks")
+                return _scroll_impl(pyautogui, value)
+            if not self.ACTIONS.get(action, False):
+                return _action_error(Code.PLATFORM_UNSUPPORTED,
+                                     f"action not supported here: {action}")
             return {"success": False, "error": f"Unsupported: {action}"}
         except Exception as e:
-            print(f"[LinuxAdapter:perform_action] {e}")
-            traceback.print_exc()
             return {"success": False, "error": str(e)}

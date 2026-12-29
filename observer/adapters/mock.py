@@ -5,7 +5,6 @@ Split out of observer.py (P3); behavior is unchanged.
 """
 
 import io
-import traceback
 from typing import Any, Callable, Dict, List, Optional
 
 from observer.models import (
@@ -164,10 +163,23 @@ class MockAdapter:
             buf = io.BytesIO()
             img.save(buf, "PNG")
             return buf.getvalue()
-        except Exception as e:
-            print(f"[MockAdapter:get_screenshot] {e}")
-            traceback.print_exc()
+        except Exception:
+            # stdout is the MCP channel; a diagnostic here would break framing.
             return None
+
+    # The actions this adapter can perform.  get_capabilities publishes it so a
+    # caller can see what a click here is worth before making it.  The mock
+    # accepts every action the registry names: it records the call instead.
+    ACTIONS = {
+        "type": True, "key": True, "click_at": True, "scroll": True,
+        # click, focus and invoke are element verbs: tools/actions.py resolves
+        # the element and then calls click_at or type here, so the adapter never
+        # sees them by name.
+        "click": False, "focus": False, "invoke": False,
+    }
+
+    def get_capabilities(self) -> Dict[str, Any]:
+        return {"actions": dict(self.ACTIONS)}
 
     def perform_action(self, action: str, element_id: Optional[str] = None,
                        value: Any = None, hwnd=None) -> Dict:
@@ -177,6 +189,9 @@ class MockAdapter:
                                                    value=value, hwnd=hwnd)
             if handled is not None:
                 return handled
+        # The mock takes the same calls as a real adapter but performs none of
+        # them, so it never needs pyautogui (which needs a DISPLAY) and never
+        # writes to stdout, which the MCP channel shares.
         return {
             "success": True,
             "action": action,

@@ -26,3 +26,7 @@ test-results/
 .coverage.*
 htmlcov/
 .mypy_cache/
+
+# Local GUI service keys: one per repository, made by
+# scripts/generate_service_key.py.  Never commit one.
+/local-keys/

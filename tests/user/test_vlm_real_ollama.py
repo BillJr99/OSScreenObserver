@@ -11,6 +11,8 @@ import urllib.request
 
 import pytest
 
+from tests.user.conftest import KEY
+
 pytestmark = [pytest.mark.user, pytest.mark.slow_vlm]
 
 
@@ -51,7 +53,7 @@ def test_vlm_describe_window_returns_json_envelope(
     }
     srv = oso_server_factory(config_overrides=cfg)
     from tests.user.conftest import HttpJson
-    http = HttpJson(srv["base_url"], timeout=90.0)
+    http = HttpJson(srv["base_url"], timeout=90.0, headers=KEY)
     _, body = http.get("/api/description",
                        {"window_index": 0, "engine": "vlm"})
     # Server may surface a "VLM disabled / no model" error if the model

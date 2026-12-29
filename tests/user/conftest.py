@@ -25,6 +25,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
+#: The made-up key the spawned servers get and the tests send.  Never a real
+#: local-keys file.
+KEY = {"X-Service-Key": "test-key-not-a-real-one"}
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -100,6 +104,9 @@ def oso_server_factory(tmp_path_factory):
             argv.extend(extra_args)
         env = dict(os.environ)
         env["PYTHONUNBUFFERED"] = "1"
+        # Every route but /api/healthz takes the service key; hand the child a
+        # made-up one so the tests do not read a real local-keys file.
+        env.setdefault("GUI_SERVICE_KEY", KEY["X-Service-Key"])
         # Force a TTY-less stdin so the auto-mode picker chooses correctly.
         stderr_log = cwd / "stderr.log"
         # MCP mode needs a writable stdin (we drive it via framed JSON-RPC).
@@ -157,9 +164,11 @@ class HttpJson:
     here, so we go over the loopback socket.
     """
 
-    def __init__(self, base_url: str, timeout: float = 5.0):
+    def __init__(self, base_url: str, timeout: float = 5.0,
+                 headers: dict | None = None):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.headers = dict(headers or {})
 
     def get(self, path: str, params: dict | None = None) -> tuple[int, dict]:
         url = self.base_url + path
@@ -167,6 +176,8 @@ class HttpJson:
             from urllib.parse import urlencode
             url += "?" + urlencode(params)
         req = urllib.request.Request(url)
+        for name, value in self.headers.items():
+            req.add_header(name, value)
         return self._send(req)
 
     def post(self, path: str, body: dict | None = None) -> tuple[int, dict]:
@@ -174,10 +185,14 @@ class HttpJson:
         data = json.dumps(body or {}).encode()
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("Content-Type", "application/json")
+        for name, value in self.headers.items():
+            req.add_header(name, value)
         return self._send(req)
 
     def delete(self, path: str) -> tuple[int, dict]:
         req = urllib.request.Request(self.base_url + path, method="DELETE")
+        for name, value in self.headers.items():
+            req.add_header(name, value)
         return self._send(req)
 
     def get_text(self, path: str, params: dict | None = None) -> tuple[int, str]:
@@ -186,8 +201,11 @@ class HttpJson:
         if params:
             from urllib.parse import urlencode
             url += "?" + urlencode(params)
+        req = urllib.request.Request(url)
+        for name, value in self.headers.items():
+            req.add_header(name, value)
         try:
-            with urllib.request.urlopen(url, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return r.status, r.read().decode(errors="replace")
         except urllib.error.HTTPError as e:
             return e.code, (e.read() or b"").decode(errors="replace")
@@ -210,7 +228,7 @@ class HttpJson:
 
 @pytest.fixture
 def http(oso_server):
-    return HttpJson(oso_server["base_url"])
+    return HttpJson(oso_server["base_url"], headers=KEY)
 
 
 # ---------------------------------------------------------------------------

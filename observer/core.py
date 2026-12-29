@@ -320,12 +320,24 @@ class ScreenObserver(ActivationMixin, OcclusionMixin):
         else:
             ax_tree = is_windows or is_mock
 
+        # An adapter's own declaration of what it can perform, so a caller can
+        # see a refusal before making the call.  Adapters without one (a stub,
+        # a runtime upgrade) declare nothing and the map is empty.
+        adapter_actions: Dict[str, Any] = {}
+        adapter_caps = getattr(self._adapter, "get_capabilities", None)
+        if callable(adapter_caps):
+            try:
+                adapter_actions = (adapter_caps() or {}).get("actions") or {}
+            except Exception:
+                logger.debug("adapter get_capabilities failed", exc_info=True)
+
         return {
             "ok": True,
             "platform": EFFECTIVE_PLATFORM,
             "adapter": adapter_name,
             "version": (self.config.get("mcp", {}) or {}).get("version", "0.2.0"),
             "protocol_version": 2,
+            "actions": {k: bool(v) for k, v in adapter_actions.items()},
             "supports": {
                 "accessibility_tree":  bool(ax_tree),
                 "uia_invoke":          is_windows,
