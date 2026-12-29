@@ -1,0 +1,96 @@
+name: sim-desktop-probe
+
+# sim-win lane: does this runner have an interactive desktop where UI
+# Automation (Windows) or the Accessibility API (macOS) and input injection
+# work? Evidence only, pushed to feat/sim-windows. No product code here.
+on:
+  push:
+    branches: ["feat/sim-windows"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe Windows desktop
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE/scripts/sim/probe-windows.ps1"
+      - name: Check pywinauto raw UIA on this runner
+        shell: powershell
+        run: |
+          python -m pip install -r "$env:GITHUB_WORKSPACE/requirements.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/scripts/sim/uia_check.py" 2>&1 | Tee-Object -FilePath uia-check.txt
+          exit 0
+      - name: Upload Windows probe evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-probe
+          path: |
+            probe-windows.txt
+            screenshot.png
+            notepad-tree.txt
+            calc-tree.txt
+            uia-check.txt
+          if-no-files-found: warn
+
+  windows-oso:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OSO dependencies
+        shell: powershell
+        run: |
+          python -m pip install -r "$env:GITHUB_WORKSPACE/requirements.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run the real OSScreenObserver against the desktop
+        shell: pwsh
+        run: |
+          python "$env:GITHUB_WORKSPACE/scripts/sim/run_windows_tools.py" 2>&1 | Tee-Object -FilePath windows-tools-console.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Get-Content -Raw windows-tools.json | ConvertFrom-Json
+          $checks = @($report.results)
+          $failed = @($checks | Where-Object { $_.ok -ne $true })
+          if (!$checks.Count -or $checks.Count -ne $report.summary.total -or $failed.Count) {
+            throw "Windows desktop verification failed. See windows-oso for individual results."
+          }
+      - name: Upload Windows tool evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-oso
+          path: |
+            windows-tools.txt
+            windows-tools.json
+            windows-tools-console.txt
+          if-no-files-found: warn
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe macOS desktop
+        run: |
+          swift "$GITHUB_WORKSPACE/scripts/sim/probe-macos.swift"
+      - name: Upload macOS probe evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-probe
+          path: |
+            probe-macos.txt
+            screenshot.png
+            textedit-tree.txt
+            calc-tree.txt
+          if-no-files-found: warn
