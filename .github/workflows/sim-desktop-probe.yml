@@ -58,8 +58,15 @@ jobs:
         shell: pwsh
         run: |
           python "$env:GITHUB_WORKSPACE/scripts/sim/run_windows_tools.py" 2>&1 | Tee-Object -FilePath windows-tools-console.txt
-          exit 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Get-Content -Raw windows-tools.json | ConvertFrom-Json
+          $checks = @($report.results)
+          $failed = @($checks | Where-Object { $_.ok -ne $true })
+          if (!$checks.Count -or $checks.Count -ne $report.summary.total -or $failed.Count) {
+            throw "Windows desktop verification failed. See windows-oso for individual results."
+          }
       - name: Upload Windows tool evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-oso
