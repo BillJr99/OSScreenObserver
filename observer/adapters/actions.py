@@ -23,16 +23,25 @@ def _mss():
     return mss
 
 
-def _action_error(code: str, message: str) -> Dict[str, Any]:
-    """An adapter refusal in the same shape errors.error_dict gives a tool."""
+def _action_error(code: str, message: str, *, recoverable: bool = False,
+                  suggested_next_tool: Optional[str] = None) -> Dict[str, Any]:
+    """An adapter refusal in the same shape errors.error_dict gives a tool.
+
+    ``error_code`` and ``error_recoverable`` sit beside ``error`` so
+    ``tools.actions._do_element_action`` can carry the adapter's own code and
+    recovery hint through an element verb; the nested ``error`` is what a direct
+    caller reads.
+    """
     return {
         "success": False,
         "ok": False,
+        "error_code": code,
+        "error_recoverable": recoverable,
         "error": {
             "code": code,
             "message": message,
-            "recoverable": False,
-            "suggested_next_tool": None,
+            "recoverable": recoverable,
+            "suggested_next_tool": suggested_next_tool,
             "context": {},
         },
     }

@@ -470,6 +470,28 @@ in the tools menu. You can then ask Claude to:
 
 ---
 
+### Selecting options and checking input delivery
+
+After opening a selector, `select_option` reads its children again.
+Names must belong to that selector. Numeric indices start at zero in the
+updated child list. A missing option returns HTTP 404 and suggests
+`find_element`. If opening fails or the option is disabled or covered,
+the observer stops before a second click.
+
+On Windows, a click or scroll directed at a window requires that window
+to be in the foreground. If the check fails, inspect the window list and
+bring the target to the foreground before trying again. Raw coordinates
+without a target window cannot provide this check.
+
+Run `pytest tests/test_windows_click_and_select.py tests/test_windows_foreground_guard.py`
+for synthetic Windows tests. On Linux, `pytest tests/test_xvfb_actions.py`
+uses Xvfb and wmctrl with a fixture window that records right clicks,
+double clicks and scrolling.
+
+These tests follow [Cua's action support guide](https://github.com/trycua/cua/blob/7b3b65763f50e3db9f159539959598ff110b9765/libs/cua-driver/docs/action-support.md)
+by checking effects in a controlled fixture. The target checks draw on
+[Hermes computer input handling](https://github.com/NousResearch/hermes-agent/blob/b0f071ddd9998a78116cf9cadaceb3826ee70388/tools/computer_use/cua_backend_input.py).
+
 ## Trust Boundary: Screen Content Is Untrusted
 
 Everything OSScreenObserver reads off the screen is **attacker-influenced
