@@ -1,6 +1,11 @@
 """Tests for diff (custom and JSON Patch)."""
 from __future__ import annotations
 
+import copy
+import itertools
+
+import pytest
+
 from diff import apply_custom, diff_custom, diff_json_patch
 
 
@@ -93,3 +98,98 @@ def test_unique_siblings_still_matched_as_move():
     b = _n("Window", "w", children=[_n("Button", "Cancel"), _n("Button", "OK")])
     changes = diff_custom(a, b)
     assert any(c["op"] == "move" for c in changes)
+
+
+# ─── Round trips ──────────────────────────────────────────────────────────────
+
+def _tree(names, value=None):
+    return _n("Window", "w", children=[
+        _n("Button", x, value=value) for x in names])
+
+
+def _apply_json_patch(doc, patch):
+    """Apply the four RFC 6902 ops that diff_json_patch emits, in order."""
+    doc = copy.deepcopy(doc)
+
+    def locate(pointer):
+        cur = doc
+        *parents, last = pointer.split("/")[1:]
+        for part in parents:
+            cur = cur[int(part)] if isinstance(cur, list) else cur[part]
+        return cur, int(last) if isinstance(cur, list) else last
+
+    def insert(pointer, value):
+        siblings, idx = locate(pointer)
+        assert idx <= len(siblings)
+        siblings.insert(idx, value)
+
+    for op in patch:
+        if op["op"] == "add":
+            insert(op["path"], copy.deepcopy(op["value"]))
+        elif op["op"] == "move":
+            siblings, idx = locate(op["from"])
+            insert(op["path"], siblings.pop(idx))
+        else:
+            parent, key = locate(op["path"])
+            if op["op"] == "remove":
+                del parent[key]
+            else:
+                assert op["op"] == "replace" and key in parent
+                parent[key] = op["value"]
+    return doc
+
+
+def _assert_round_trip(a, b):
+    a0, b0 = copy.deepcopy(a), copy.deepcopy(b)
+    assert apply_custom(a, diff_custom(a, b)) == b0
+    assert _apply_json_patch(a, diff_json_patch(a, b)) == b0
+    assert (a, b) == (a0, b0), "the inputs must not change"
+
+
+@pytest.mark.parametrize("before,after", [
+    ("AB", "BA"), ("ABC", ""), ("ABC", "C"), ("ABC", "BC"), ("AB", "BC"),
+    ("AAB", "BA"), ("", "AB"),
+])
+def test_round_trip_named_cases(before, after):
+    _assert_round_trip(_tree(before), _tree(after, value="new"))
+
+
+def test_swap_is_one_move():
+    assert diff_custom(_tree("AB"), _tree("BA")) == [
+        {"op": "move", "from": "1", "to": "0"}]
+
+
+def test_round_trip_all_short_sibling_lists():
+    """Every pair of lists of up to three siblings, duplicates included."""
+    lists = [p for n in range(4) for p in itertools.product("ABC", repeat=n)]
+    for before, after in itertools.product(lists, repeat=2):
+        _assert_round_trip(_tree(before), _tree(after, value="new"))
+
+
+def test_round_trip_nested_reorder():
+    lists = ["", "A", "AB", "BA", "AA", "BC"]
+    for w, x, y, z in itertools.product(lists, repeat=4):
+        def group(name, names, value=None):
+            return _n("Group", name, value=value, children=[
+                _n("Button", c, value=value) for c in names])
+        a = _n("Window", "w", children=[group("P", w), group("Q", x)])
+        b = _n("Window", "w", children=[
+            group("Q", y, "new"), _n("Edit", "E"), group("P", z, "new")])
+        _assert_round_trip(a, b)
+
+
+def test_apply_custom_does_not_share_nodes_with_the_changes():
+    changes = diff_custom(_tree(""), _tree("A"))
+    out = apply_custom(_tree(""), changes)
+    out["children"][0]["value"] = "edited"
+    assert changes[0]["node"]["value"] is None
+
+
+@pytest.mark.parametrize("change", [
+    {"op": "remove", "path": "1"},
+    {"op": "add", "path": "2", "node": {}},
+    {"op": "move", "from": "0", "to": "1"},
+])
+def test_apply_custom_refuses_paths_out_of_range(change):
+    with pytest.raises(IndexError):
+        apply_custom(_tree("A"), [change])
