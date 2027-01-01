@@ -10,10 +10,15 @@ Per design doc §13:
 Both operate on the dict form returned by UIElement.to_dict().  A node's
 identity for the purpose of detecting 'move' is (role, name).  When
 identities are ambiguous we emit add+remove pairs instead.
+
+Ops are sequential in both formats: every path refers to the tree as left by
+the ops before it, as RFC 6902 section 4 requires.  Apply them in list order.
 """
 
 from __future__ import annotations
 
+import copy
+from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -26,6 +31,7 @@ def diff_custom(before: Dict[str, Any], after: Dict[str, Any]) -> List[Dict[str,
         {op:"remove",  path}
         {op:"replace", path, fields}        # only fields that changed
         {op:"move",    from, to}
+    Apply the changes in list order; see the module docstring.
     """
     changes: List[Dict[str, Any]] = []
     _diff_node("", before, after, changes)
@@ -48,65 +54,39 @@ def _diff_node(path: str, a: Dict, b: Dict, out: List[Dict[str, Any]]) -> None:
     a_children = a.get("children", []) or []
     b_children = b.get("children", []) or []
 
-    # Build (role, name) -> first position maps so we can detect moves.
-    # When a sibling identity appears more than once on EITHER side we
-    # can no longer unambiguously match across the two lists; in that
-    # case the duplicates are excluded from move detection and fall
-    # through to the add/remove pairs below.
-    a_counts: Dict[Tuple[str, str], int] = {}
-    b_counts: Dict[Tuple[str, str], int] = {}
-    for n in a_children:
-        a_counts[_identity(n)] = a_counts.get(_identity(n), 0) + 1
-    for n in b_children:
-        b_counts[_identity(n)] = b_counts.get(_identity(n), 0) + 1
-    _ambiguous = {ident for ident, c in a_counts.items() if c > 1} | \
-                 {ident for ident, c in b_counts.items() if c > 1}
+    # A sibling is matched across the two lists only when its (role, name)
+    # is unique on BOTH sides.  Every other child is removed and added.
+    a_ids = [_identity(n) for n in a_children]
+    b_ids = [_identity(n) for n in b_children]
+    a_counts, b_counts = Counter(a_ids), Counter(b_ids)
+    matched = {i for i in a_counts if a_counts[i] == 1 and b_counts[i] == 1}
 
-    a_id_to_pos: Dict[Tuple[str, str], int] = {}
-    for idx, n in enumerate(a_children):
-        ident = _identity(n)
-        if ident in _ambiguous:
-            continue
-        a_id_to_pos.setdefault(ident, idx)
-    b_id_to_pos: Dict[Tuple[str, str], int] = {}
-    for idx, n in enumerate(b_children):
-        ident = _identity(n)
-        if ident in _ambiguous:
-            continue
-        b_id_to_pos.setdefault(ident, idx)
+    def child(idx: int) -> str:
+        return f"{path}/{idx}" if path else str(idx)
 
-    matched_b: set = set()
-    matched_a: set = set()
+    # Removed: last to first, so the indices still to come stay valid.
+    for idx in range(len(a_ids) - 1, -1, -1):
+        if a_ids[idx] not in matched:
+            out.append({"op": "remove", "path": child(idx)})
 
-    # Detect moves and recurse into matched pairs.
-    for a_idx, an in enumerate(a_children):
-        ident = _identity(an)
-        if ident in b_id_to_pos:
-            b_idx = b_id_to_pos[ident]
-            if b_idx in matched_b:
-                continue
-            matched_a.add(a_idx)
-            matched_b.add(b_idx)
-            child_path = f"{path}/{a_idx}" if path else str(a_idx)
-            new_path  = f"{path}/{b_idx}" if path else str(b_idx)
-            if a_idx != b_idx:
-                out.append({"op": "move", "from": child_path, "to": new_path})
-            _diff_node(new_path, an, b_children[b_idx], out)
+    # Added and moved: left to right over a live copy of the sibling list.
+    # After step idx, live[:idx + 1] equals the target's first children.
+    live = [i for i in a_ids if i in matched]
+    for idx, ident in enumerate(b_ids):
+        if ident not in matched:
+            out.append({"op": "add", "path": child(idx),
+                        "node": b_children[idx]})
+            live.insert(idx, ident)
+        elif live[idx] != ident:
+            src = live.index(ident, idx)
+            out.append({"op": "move", "from": child(src), "to": child(idx)})
+            live.insert(idx, live.pop(src))
 
-    # Removed
-    for a_idx, an in enumerate(a_children):
-        if a_idx in matched_a:
-            continue
-        out.append({"op": "remove",
-                    "path": f"{path}/{a_idx}" if path else str(a_idx)})
-
-    # Added
-    for b_idx, bn in enumerate(b_children):
-        if b_idx in matched_b:
-            continue
-        out.append({"op": "add",
-                    "path": f"{path}/{b_idx}" if path else str(b_idx),
-                    "node": bn})
+    # Descend last, when every child sits at its final index.
+    a_by_id = dict(zip(a_ids, a_children))
+    for idx, ident in enumerate(b_ids):
+        if ident in matched:
+            _diff_node(child(idx), a_by_id[ident], b_children[idx], out)
 
 
 def _identity(node: Dict) -> Tuple[str, str]:
@@ -154,45 +134,36 @@ def _to_pointer(child_path: str, field: Optional[str] = None) -> str:
 
 def apply_custom(before: Dict[str, Any],
                  changes: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Apply a custom diff to *before* and return the resulting tree."""
-    import copy
+    """Apply a custom diff to a copy of *before*, in list order."""
     after = copy.deepcopy(before)
-    # Apply replaces, removes (in reverse path order), then adds (forward),
-    # then moves (last).  Caller-supplied order is respected for moves; for
-    # adds and removes we sort by path depth to avoid index drift.
-    replaces = [c for c in changes if c["op"] == "replace"]
-    moves    = [c for c in changes if c["op"] == "move"]
-    removes  = [c for c in changes if c["op"] == "remove"]
-    adds     = [c for c in changes if c["op"] == "add"]
-
-    for c in replaces:
-        n = _resolve(after, c["path"])
-        n.update(c["fields"])
-
-    # remove deepest-first to keep sibling indices stable
-    for c in sorted(removes, key=lambda x: -x["path"].count("/")):
-        parent_path, idx = _split_last(c["path"])
-        parent = _resolve(after, parent_path) if parent_path else after
-        children = parent.get("children", [])
-        if 0 <= idx < len(children):
-            children.pop(idx)
-
-    for c in sorted(adds, key=lambda x: x["path"].count("/")):
-        parent_path, idx = _split_last(c["path"])
-        parent = _resolve(after, parent_path) if parent_path else after
-        children = parent.setdefault("children", [])
-        children.insert(idx, c["node"])
-
-    for c in moves:
-        # Treat as remove + insert
-        from_parent_path, from_idx = _split_last(c["from"])
-        from_parent = _resolve(after, from_parent_path) if from_parent_path else after
-        node = from_parent["children"].pop(from_idx)
-        to_parent_path, to_idx = _split_last(c["to"])
-        to_parent = _resolve(after, to_parent_path) if to_parent_path else after
-        to_parent.setdefault("children", []).insert(to_idx, node)
-
+    for c in changes:
+        op = c["op"]
+        if op == "replace":
+            _resolve(after, c["path"]).update(copy.deepcopy(c["fields"]))
+        elif op == "remove":
+            siblings, idx = _locate(after, c["path"])
+            del siblings[idx]
+        elif op == "add":
+            _insert(after, c["path"], copy.deepcopy(c["node"]))
+        elif op == "move":
+            siblings, idx = _locate(after, c["from"])
+            _insert(after, c["to"], siblings.pop(idx))
+        else:
+            raise ValueError(f"unknown op {op!r}")
     return after
+
+
+def _locate(tree: Dict, path: str) -> Tuple[List[Dict[str, Any]], int]:
+    """Return the sibling list that *path* points into, and the index."""
+    parent_path, idx = _split_last(path)
+    return _resolve(tree, parent_path).setdefault("children", []), idx
+
+
+def _insert(tree: Dict, path: str, node: Dict[str, Any]) -> None:
+    siblings, idx = _locate(tree, path)
+    if idx > len(siblings):
+        raise IndexError(f"add or move target out of range: {path}")
+    siblings.insert(idx, node)
 
 
 def _resolve(tree: Dict, path: str) -> Dict:

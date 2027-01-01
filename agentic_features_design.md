@@ -382,6 +382,12 @@ Every tree-producing tool (`get_window_structure`, `observe_window`,
 `path` is slash-delimited child-index trail. `unchanged: true` ⇒ empty
 `changes`.
 
+Changes are sequential in both formats. Each path refers to the tree as left
+by the changes before it, so a client must apply them in list order and must
+not sort or regroup them. Element `id`s are numbered anew in every capture and
+a diff does not report the new numbers. Request the full tree before using an
+`id` in an action.
+
 ### 13.2 RFC 6902 format (`format="json-patch"`)
 Standard JSON Patch over the serialized tree. `move` is emitted when both
 sides agree on identity (matched by stable element role + name signature);

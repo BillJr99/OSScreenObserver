@@ -946,6 +946,10 @@ GET  /api/observe?window_*[&since=<tree_token>][&format=custom|json-patch]
      full:    {ok, format:"full",   tree, tree_token, base_token:null, ...}
      diff:    {ok, format:"custom"|"json-patch",
                changes:[...], tree_token, base_token, unchanged, tree_hash}
+     Apply changes in list order: each path refers to the tree as left by the
+     changes before it. Element ids are numbered anew in every capture and a
+     diff does not report the new numbers: request the full tree before using
+     an id in an action.
 
 GET  /api/structure?window_*[&roles=R1,R2][&exclude_roles=...]
                     [&name_regex=...][&visible_only=true]
